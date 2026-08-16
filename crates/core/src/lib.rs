@@ -15,11 +15,10 @@
 //! A third rule guards the first two: this crate depends on `serde`,
 //! `serde_json`, and `thiserror`, and on nothing else. `tests/dependencies.rs`
 //! fails the build when that list grows.
-//!
-//! `TASK-0106` adds the file on disk.
 
 pub mod cmd;
 pub mod edl;
+pub mod project;
 pub mod time;
 
 pub use cmd::{Cmd, EditError, Undo, UndoStack};
@@ -27,4 +26,5 @@ pub use edl::{
     Aspect, Clip, ClipId, ClipSource, Document, Ease, FitMode, Keyframe, Prop, TextAlign,
     TextStyle, Track, TrackId, TrackKind, Transform, Value,
 };
+pub use project::{FILE_VERSION, ProjectError};
 pub use time::{Rational, TICKS_PER_SECOND, Ticks};
