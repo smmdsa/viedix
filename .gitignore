@@ -1,0 +1,18 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Media that this repo must never carry
+*.mp4
+*.mov
+*.mkv
+*.wav
+*.png
+*.jpg
+
+# Editor projects written during a test
+*.vedit.json
+
+# OS
+Thumbs.db
+desktop.ini

@@ -1,0 +1,27 @@
+{
+  "$comment": [
+    "NIVELES DESEADOS — los declara el USER, nunca el agente.",
+    "Este es el UNICO archivo de estado que se guarda a mano. Los valores ACTUALES no viven aca:",
+    "los computa `node tools/sprint.mjs eye` en cada corrida. Un numero guardado se pudre en",
+    "silencio y despues se lee como medicion.",
+    "Cada entrada dice QUIEN la decidio y CUANDO. Una meta sin autor se vuelve una meta del agente."
+  ],
+  "stocks": {
+    "cola_qa": 5,
+    "backlog_lineas": 200
+  },
+  "procedencia": {
+    "cola_qa": {
+      "valor": 5,
+      "decidido_por": "propuesto por el agente el 2026-08-16 — EL USER TODAVIA NO LO CONFIRMO",
+      "fecha": "2026-08-16",
+      "porque": "tope de tareas con eye abierto antes de que la sesion no pueda abrir un frente nuevo. Copiado del tope que el user declaro en snake-outbreak el 2026-08-11. Cambialo si en este proyecto tu ojo rinde distinto."
+    },
+    "backlog_lineas": {
+      "valor": 200,
+      "decidido_por": "propuesto por el agente el 2026-08-16",
+      "fecha": "2026-08-16",
+      "porque": "un backlog que no entra en una lectura no es un mapa incompleto: es un mapa falso, porque se ve completo."
+    }
+  }
+}

@@ -1,0 +1,67 @@
+---
+id: EP-02
+title: The picture
+sprint: sprint-001
+work: L
+eye: RUN
+---
+
+# EP-02 — THE PICTURE
+
+> **The first epic that costs the user's eye. Everything in it fails silently in a
+> test and loudly on a screen.**
+
+## Goal
+
+Get one frame from a file onto the screen, draw the timeline, and let the user drag
+the playhead and cut a clip.
+
+## Why this epic runs second
+
+It cannot start before `D1`. The decision picks the decode path, and the decode path
+is the first task of the epic. EP-01 runs while the decision waits.
+
+It must run before EP-03 for a harder reason: **the export path reuses this composite.**
+If the picture is wrong on screen, the exported file carries the same error, and the
+export adds its own on top. Two faults in one file take four times the work to split.
+
+## Technical sheet
+
+| item | value |
+|---|---|
+| crates touched | `media`, `render`, `app` |
+| decode | `D1` picks it. Start with `ffmpeg-sidecar`, per `CLAUDE.md` |
+| upload | RGBA8 to a `wgpu` texture. One texture per decoded frame |
+| seek | decode from the previous GOP keyframe. Cache the result |
+| scrub target | the user drags the playhead and the picture keeps up |
+
+## What a test cannot tell you here
+
+A test can assert that the decoder returned 1920 by 1080 pixels. It cannot tell you
+that the picture is green, upside down, washed out, one frame late, or that the
+scrub stutters. **Every task in this epic carries `GLANCE` or `RUN` for that reason,
+and no green build closes one.**
+
+## Tasks
+
+| id | title | work | eye | owner |
+|---|---|---|---|---|
+| `TASK-0201` | Probe a media file and report duration, fps, and VFR | M | NONE | agent |
+| `TASK-0202` | Decode one frame and draw it as a `wgpu` texture | L | GLANCE | agent |
+| `TASK-0203` | Draw the timeline and the playhead in egui | M | GLANCE | agent |
+| `TASK-0204` | Scrub the preview with a frame cache | L | RUN | agent |
+| `TASK-0205` | Cut a clip at the playhead | S | RUN | agent |
+
+## Board
+
+Run `node tools/sprint.mjs list --epic EP-02`.
+
+## Verdicts
+
+The user writes this section. The agent never writes here.
+
+## Out of scope
+
+- No export. EP-03 owns the file on disk.
+- No audio playback. The picture comes first, and audio arrives with the mux.
+- No proxies. A 4K source can scrub badly, and that is a known cost of this sprint.
