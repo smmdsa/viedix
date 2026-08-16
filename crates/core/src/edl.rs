@@ -30,6 +30,22 @@ pub struct TrackId(u64);
 #[serde(transparent)]
 pub struct ClipId(u64);
 
+#[cfg(test)]
+impl TrackId {
+    /// An id that names nothing. Only a test builds one.
+    pub(crate) const fn for_test(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
+#[cfg(test)]
+impl ClipId {
+    /// An id that names nothing. Only a test builds one.
+    pub(crate) const fn for_test(raw: u64) -> Self {
+        Self(raw)
+    }
+}
+
 /// The shape of the output, and nothing about its size.
 ///
 /// The renderer takes an `Aspect` and a pixel size. The document takes the
@@ -151,8 +167,49 @@ impl Transform {
     }
 }
 
+/// How a line of text looks.
+///
+/// 🔑 **`size` is a fraction of the canvas HEIGHT, not a point size.** A caption
+/// set at 48 pixels reads well on 1080 lines and shouts on a 1920 line vertical
+/// canvas. A fraction holds its weight in both cuts, which is the whole reason
+/// this project keeps the canvas out of the document.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct TextStyle {
+    /// The height of one line, as a fraction of the canvas height.
+    pub size: f32,
+    /// The font family by name. `render` resolves it and falls back.
+    pub family: String,
+    /// Red, green, blue, and alpha, each 0 to 255.
+    pub color: [u8; 4],
+    /// Where the text sits against its own box.
+    pub align: TextAlign,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            size: 0.06,
+            family: "sans-serif".to_owned(),
+            color: [255, 255, 255, 255],
+            align: TextAlign::Centre,
+        }
+    }
+}
+
+/// Where a line of text sits against its own box.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum TextAlign {
+    /// Against the left edge.
+    Left,
+    /// In the middle. The default for a caption.
+    #[default]
+    Centre,
+    /// Against the right edge.
+    Right,
+}
+
 /// What a clip shows.
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum ClipSource {
     /// A range of a file on disk.
     Media {
@@ -163,8 +220,67 @@ pub enum ClipSource {
         /// The tick after the last one to read from the source.
         source_out: Ticks,
     },
-    // `TASK-0105` adds `Text` here. The enum exists today so that the command
-    // bus adds a variant instead of reshaping every clip.
+    /// A line of text drawn over the canvas.
+    ///
+    /// The document stores it and nothing draws it yet. `render` reads this in
+    /// sprint 002.
+    Text {
+        /// The words.
+        text: String,
+        /// How the words look.
+        style: TextStyle,
+        /// How long the text stays on screen.
+        duration: Ticks,
+    },
+}
+
+/// A property of a clip that a keyframe can drive.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Serialize, Deserialize)]
+pub enum Prop {
+    /// The centre across the canvas.
+    X,
+    /// The centre down the canvas.
+    Y,
+    /// The size against the canvas fit.
+    Scale,
+    /// The turn in degrees.
+    Rotation,
+    /// How solid the clip is.
+    Opacity,
+}
+
+/// How a value travels from one keyframe to the next.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Ease {
+    /// A straight line. The default.
+    #[default]
+    Linear,
+    /// Slow at the start.
+    In,
+    /// Slow at the end.
+    Out,
+    /// Slow at both ends.
+    InOut,
+}
+
+/// What a keyframe holds.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Value {
+    /// A single number. Every property uses this today.
+    Number(f32),
+}
+
+/// One value of one property at one tick.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Keyframe {
+    /// The property this keyframe drives.
+    pub prop: Prop,
+    /// Where it sits on the timeline.
+    pub at: Ticks,
+    /// The value at that tick.
+    pub value: Value,
+    /// How the value travels to the next keyframe.
+    pub ease: Ease,
 }
 
 /// One piece of picture or sound on a track.
@@ -179,6 +295,9 @@ pub struct Clip {
     /// A framing that only one aspect uses. Absent means "use `transform`".
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     per_aspect: BTreeMap<Aspect, Transform>,
+    /// Kept sorted by property, then by tick. Nothing reads it yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keyframes: Vec<Keyframe>,
 }
 
 impl Clip {
@@ -199,7 +318,35 @@ impl Clip {
     pub fn path(&self) -> Option<&Path> {
         match &self.source {
             ClipSource::Media { path, .. } => Some(path),
+            ClipSource::Text { .. } => None,
         }
+    }
+
+    /// The words, when the clip draws text.
+    #[must_use]
+    pub fn text(&self) -> Option<&str> {
+        match &self.source {
+            ClipSource::Text { text, .. } => Some(text),
+            ClipSource::Media { .. } => None,
+        }
+    }
+
+    /// Every keyframe on this clip, sorted by property and then by tick.
+    ///
+    /// ⚠️ **Nothing reads these yet.** The command bus stores them so that the
+    /// renderer of sprint 002 has data to draw against on its first day.
+    #[must_use]
+    pub fn keyframes(&self) -> &[Keyframe] {
+        &self.keyframes
+    }
+
+    /// One keyframe by property and tick.
+    #[must_use]
+    pub fn keyframe(&self, prop: Prop, at: Ticks) -> Option<Keyframe> {
+        self.keyframes
+            .iter()
+            .find(|k| k.prop == prop && k.at == at)
+            .copied()
     }
 
     /// Where the clip starts on the timeline.
@@ -211,12 +358,13 @@ impl Clip {
     /// How long the clip runs.
     #[must_use]
     pub fn duration(&self) -> Ticks {
-        match self.source {
+        match &self.source {
             ClipSource::Media {
                 source_in,
                 source_out,
                 ..
-            } => source_out - source_in,
+            } => *source_out - *source_in,
+            ClipSource::Text { duration, .. } => *duration,
         }
     }
 
@@ -255,6 +403,15 @@ impl Clip {
     /// The aspects that carry an override today.
     pub fn overridden_aspects(&self) -> impl Iterator<Item = Aspect> + '_ {
         self.per_aspect.keys().copied()
+    }
+
+    /// The override for one aspect, and `None` when the aspect uses the base.
+    ///
+    /// [`Clip::transform_for`] answers "what do I draw". This one answers "is
+    /// there an override", which is what undo has to put back.
+    #[must_use]
+    pub fn override_for(&self, aspect: Aspect) -> Option<Transform> {
+        self.per_aspect.get(&aspect).copied()
     }
 }
 
@@ -385,6 +542,12 @@ impl Document {
     pub fn clip_count(&self) -> usize {
         self.tracks.iter().map(|t| t.clips.len()).sum()
     }
+
+    /// The track that holds a clip.
+    #[must_use]
+    pub fn track_of_clip(&self, id: ClipId) -> Option<TrackId> {
+        self.clip(id).map(|(track, _)| track.id())
+    }
 }
 
 /// The builders that the command bus uses.
@@ -392,12 +555,6 @@ impl Document {
 /// These are `pub(crate)` on purpose. **A caller outside this crate must go
 /// through `Document::apply`**, so that undo, autosave, and the MCP tools all see
 /// every change. `TASK-0105` writes that method.
-// 📌 REMOVE THIS ATTRIBUTE IN TASK-0105, then rebuild.
-// `Document::apply` calls these, so the lint goes quiet on its own. `expect`
-// would say so louder, and it cannot be used here: the tests below already call
-// some of these methods, so the lint fires in one build target and not in the
-// other.
-#[allow(dead_code, reason = "TASK-0105 calls these from Document::apply")]
 impl Document {
     pub(crate) fn mint_track_id(&mut self) -> TrackId {
         let id = TrackId(self.next_track);
@@ -431,21 +588,38 @@ impl Document {
             .iter_mut()
             .find_map(|t| t.clips.iter_mut().find(|c| c.id == id))
     }
+
+    pub(crate) fn remove_track(&mut self, id: TrackId) -> Option<(usize, Track)> {
+        let at = self.tracks.iter().position(|t| t.id == id)?;
+        Some((at, self.tracks.remove(at)))
+    }
+
+    pub(crate) fn insert_track(&mut self, index: usize, track: Track) {
+        self.tracks.insert(index.min(self.tracks.len()), track);
+    }
 }
 
-#[allow(dead_code, reason = "TASK-0105 calls these from Document::apply")]
 impl Track {
     pub(crate) fn push_clip(&mut self, clip: Clip) {
         self.clips.push(clip);
     }
 
-    pub(crate) fn remove_clip(&mut self, id: ClipId) -> Option<Clip> {
+    pub(crate) fn remove_clip(&mut self, id: ClipId) -> Option<(usize, Clip)> {
         let at = self.clips.iter().position(|c| c.id == id)?;
-        Some(self.clips.remove(at))
+        Some((at, self.clips.remove(at)))
+    }
+
+    /// Put a clip back where it was. Undo needs the index, not only the clip.
+    pub(crate) fn insert_clip(&mut self, index: usize, clip: Clip) {
+        self.clips.insert(index.min(self.clips.len()), clip);
+    }
+
+    /// The track that holds a clip, and where in the lane it sits.
+    pub(crate) fn index_of(&self, id: ClipId) -> Option<usize> {
+        self.clips.iter().position(|c| c.id == id)
     }
 }
 
-#[allow(dead_code, reason = "TASK-0105 calls these from Document::apply")]
 impl Clip {
     pub(crate) fn new(id: ClipId, source: ClipSource, start: Ticks) -> Self {
         Self {
@@ -455,10 +629,12 @@ impl Clip {
             fit: FitMode::default(),
             transform: Transform::default(),
             per_aspect: BTreeMap::new(),
+            keyframes: Vec::new(),
         }
     }
 
-    pub(crate) fn set_range(&mut self, source_in: Ticks, source_out: Ticks) {
+    /// Set the source range. Returns `false` when the clip reads no file.
+    pub(crate) fn set_range(&mut self, source_in: Ticks, source_out: Ticks) -> bool {
         match &mut self.source {
             ClipSource::Media {
                 source_in: current_in,
@@ -467,8 +643,35 @@ impl Clip {
             } => {
                 *current_in = source_in;
                 *current_out = source_out;
+                true
+            }
+            ClipSource::Text { .. } => false,
+        }
+    }
+
+    /// Write a keyframe. Returns the one it replaced, when there was one.
+    pub(crate) fn set_keyframe(&mut self, keyframe: Keyframe) -> Option<Keyframe> {
+        let existing = self
+            .keyframes
+            .iter()
+            .position(|k| k.prop == keyframe.prop && k.at == keyframe.at);
+        match existing {
+            Some(at) => Some(core::mem::replace(&mut self.keyframes[at], keyframe)),
+            None => {
+                self.keyframes.push(keyframe);
+                self.keyframes.sort_by_key(|k| (k.prop, k.at));
+                None
             }
         }
+    }
+
+    /// Remove a keyframe. Returns it, when it was there.
+    pub(crate) fn clear_keyframe(&mut self, prop: Prop, at: Ticks) -> Option<Keyframe> {
+        let found = self
+            .keyframes
+            .iter()
+            .position(|k| k.prop == prop && k.at == at)?;
+        Some(self.keyframes.remove(found))
     }
 
     pub(crate) fn set_start(&mut self, start: Ticks) {
@@ -494,14 +697,21 @@ impl Clip {
         self.fit = fit;
     }
 
-    pub(crate) fn range(&self) -> (Ticks, Ticks) {
+    /// The source range, when the clip reads a file.
+    pub(crate) fn range(&self) -> Option<(Ticks, Ticks)> {
         match self.source {
             ClipSource::Media {
                 source_in,
                 source_out,
                 ..
-            } => (source_in, source_out),
+            } => Some((source_in, source_out)),
+            ClipSource::Text { .. } => None,
         }
+    }
+
+    /// A copy of this clip with a new id. `SplitClip` builds its right half here.
+    pub(crate) fn cloned_with_id(&self, id: ClipId) -> Self {
+        Self { id, ..self.clone() }
     }
 }
 
@@ -644,7 +854,7 @@ mod tests {
             .track_mut(track)
             .expect("the track exists")
             .remove_clip(clip_id);
-        assert_eq!(taken.map(|c| c.id()), Some(clip_id));
+        assert_eq!(taken.map(|(index, c)| (index, c.id())), Some((0, clip_id)));
         assert_eq!(doc.clip_count(), 0);
         assert!(doc.clip(clip_id).is_none());
     }

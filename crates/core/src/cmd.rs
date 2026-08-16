@@ -1,0 +1,1127 @@
+//! The command bus.
+//!
+//! 🔑 **Every change to the project is a [`Cmd`], and [`Document::apply`] is the
+//! only thing that runs one.** The UI sends a command. The MCP server sends a
+//! command. Neither one writes a field.
+//!
+//! Three features fall out of that single method, and none of them costs extra
+//! work:
+//!
+//! - **Undo.** `apply` returns the command that reverses what it just did.
+//! - **Autosave.** A command is `serde`, so a log of commands is a log of the
+//!   session.
+//! - **The MCP tools.** Each tool wraps one variant, and adds no logic. A tool
+//!   that computed something would disagree with the UI on the day one of them
+//!   changed.
+//!
+//! **If the UI writes one field directly, each of those three grows its own copy
+//! of the rule, and the copies drift apart.** `tests/api_surface.rs` reads the
+//! source and fails when a second public mutator appears.
+//!
+//! # The inverse is a command too
+//!
+//! `apply` returns [`Undo`], and an `Undo` holds commands. A split needs two
+//! commands to reverse it: remove the right half, and give the left half its
+//! range back. [`Cmd::Batch`] carries that, and it reverses in reverse order.
+
+use serde::{Deserialize, Serialize};
+
+use crate::edl::{
+    Clip, ClipId, ClipSource, Document, Ease, FitMode, Keyframe, Prop, TextStyle, TrackId,
+    TrackKind, Transform, Value,
+};
+use crate::time::Ticks;
+use std::path::PathBuf;
+
+/// A change to the project.
+///
+/// The first six variants are what a user asks for. The last four exist so that
+/// every command has an inverse that is also a command.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Cmd {
+    /// Add a track.
+    AddTrack {
+        /// The name the user sees.
+        name: String,
+        /// Picture or sound.
+        kind: TrackKind,
+    },
+    /// Put a range of a file on a track.
+    AddClip {
+        /// Where it goes.
+        track: TrackId,
+        /// The file, as the user gave it.
+        source: PathBuf,
+        /// Where it starts on the timeline.
+        at: Ticks,
+        /// The first tick to read from the file.
+        source_in: Ticks,
+        /// The tick after the last one to read from the file.
+        source_out: Ticks,
+    },
+    /// Change what part of the file a clip shows.
+    TrimClip {
+        /// The clip.
+        clip: ClipId,
+        /// The new first tick of the source.
+        source_in: Ticks,
+        /// The new tick after the last one of the source.
+        source_out: Ticks,
+    },
+    /// Cut a clip in two at a tick on the timeline.
+    SplitClip {
+        /// The clip.
+        clip: ClipId,
+        /// Where to cut. It must sit inside the clip, and not on an edge.
+        at: Ticks,
+    },
+    /// Draw a line of text over the canvas.
+    AddText {
+        /// Where it goes.
+        track: TrackId,
+        /// The words.
+        text: String,
+        /// Where it starts on the timeline.
+        at: Ticks,
+        /// How long it stays.
+        duration: Ticks,
+        /// How it looks.
+        style: TextStyle,
+    },
+    /// Write a value of a property at a tick.
+    SetKeyframe {
+        /// The clip.
+        clip: ClipId,
+        /// The property.
+        prop: Prop,
+        /// Where on the timeline.
+        at: Ticks,
+        /// The value.
+        value: Value,
+        /// How it travels to the next keyframe.
+        ease: Ease,
+    },
+    /// Remove a keyframe. The inverse of a `SetKeyframe` that wrote a new one.
+    ClearKeyframe {
+        /// The clip.
+        clip: ClipId,
+        /// The property.
+        prop: Prop,
+        /// Where on the timeline.
+        at: Ticks,
+    },
+    /// Move a clip along the timeline.
+    MoveClip {
+        /// The clip.
+        clip: ClipId,
+        /// Its new start.
+        to: Ticks,
+    },
+    /// Set the framing of a clip, for every aspect or for one.
+    SetTransform {
+        /// The clip.
+        clip: ClipId,
+        /// `None` sets the framing that both cuts share.
+        aspect: Option<crate::edl::Aspect>,
+        /// The framing. `None` removes an override.
+        transform: Option<Transform>,
+    },
+    /// Set what a clip does with the space it does not fill.
+    SetFit {
+        /// The clip.
+        clip: ClipId,
+        /// The new fit.
+        fit: FitMode,
+    },
+    /// Take a clip off its track.
+    RemoveClip {
+        /// The clip.
+        clip: ClipId,
+    },
+    /// Take a track out of the project, with everything on it.
+    RemoveTrack {
+        /// The track.
+        track: TrackId,
+    },
+    /// Put a track back where it was, with everything on it.
+    ///
+    /// This variant carries a whole track, and only undo produces it.
+    RestoreTrack {
+        /// Where in the project it sat.
+        index: usize,
+        /// The track itself.
+        track: Box<crate::edl::Track>,
+    },
+    /// Put a clip back exactly where it was.
+    ///
+    /// This variant carries a whole clip, and only undo produces it. A user
+    /// never types this one.
+    RestoreClip {
+        /// The track it belongs to.
+        track: TrackId,
+        /// Where in the lane it sat.
+        index: usize,
+        /// The clip itself, with its id, its framing, and its keyframes.
+        clip: Box<Clip>,
+    },
+    /// Run several commands as one step of undo.
+    Batch(Vec<Cmd>),
+}
+
+/// What reverses a command.
+///
+/// It holds a command, so undo runs through the same [`Document::apply`] as
+/// everything else. There is no second path that could disagree with the first.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Undo(pub Cmd);
+
+/// Why a command did not run.
+///
+/// **A command never panics.** It comes from a UI, from a file, or from an MCP
+/// client, and none of those is trusted input.
+#[derive(Clone, PartialEq, Eq, Debug, thiserror::Error)]
+pub enum EditError {
+    /// The track id names nothing.
+    #[error("no track with id {0:?}. The project may have changed since you read it")]
+    NoSuchTrack(TrackId),
+    /// The clip id names nothing.
+    #[error("no clip with id {0:?}. The project may have changed since you read it")]
+    NoSuchClip(ClipId),
+    /// The source range runs backwards or is empty.
+    #[error("the source range {0:?} to {1:?} is empty or backwards. Give an out after the in")]
+    EmptyRange(Ticks, Ticks),
+    /// The split point is not inside the clip.
+    #[error(
+        "the split at {at:?} is outside clip {clip:?}, which covers {start:?} to {end:?}. \
+         Move the playhead inside the clip"
+    )]
+    SplitOutside {
+        /// The clip.
+        clip: ClipId,
+        /// Where the caller asked to cut.
+        at: Ticks,
+        /// Where the clip starts.
+        start: Ticks,
+        /// Where the clip ends.
+        end: Ticks,
+    },
+    /// The command needs a file clip and got a text clip.
+    #[error("clip {0:?} draws text, and this command needs a clip that reads a file")]
+    NotAMediaClip(ClipId),
+}
+
+impl Document {
+    /// Run one command, and return what reverses it.
+    ///
+    /// 🔴 **This is the only public method of this crate that takes `&mut self`
+    /// on the document.** `tests/api_surface.rs` reads the source and fails when
+    /// a second one appears.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError`] when the command names something that is not there,
+    /// or asks for a range that makes no sense. The document does not change
+    /// when a command fails.
+    pub fn apply(&mut self, cmd: Cmd) -> Result<Undo, EditError> {
+        match cmd {
+            Cmd::AddTrack { name, kind } => {
+                let id = self.push_track(name, kind);
+                Ok(Undo(Cmd::RemoveTrack { track: id }))
+            }
+
+            Cmd::AddClip {
+                track,
+                source,
+                at,
+                source_in,
+                source_out,
+            } => {
+                if source_out <= source_in {
+                    return Err(EditError::EmptyRange(source_in, source_out));
+                }
+                if self.track(track).is_none() {
+                    return Err(EditError::NoSuchTrack(track));
+                }
+                let id = self.mint_clip_id();
+                let clip = Clip::new(
+                    id,
+                    ClipSource::Media {
+                        path: source,
+                        source_in,
+                        source_out,
+                    },
+                    at,
+                );
+                self.track_mut(track)
+                    .ok_or(EditError::NoSuchTrack(track))?
+                    .push_clip(clip);
+                Ok(Undo(Cmd::RemoveClip { clip: id }))
+            }
+
+            Cmd::AddText {
+                track,
+                text,
+                at,
+                duration,
+                style,
+            } => {
+                if duration <= Ticks::ZERO {
+                    return Err(EditError::EmptyRange(Ticks::ZERO, duration));
+                }
+                if self.track(track).is_none() {
+                    return Err(EditError::NoSuchTrack(track));
+                }
+                let id = self.mint_clip_id();
+                let clip = Clip::new(
+                    id,
+                    ClipSource::Text {
+                        text,
+                        style,
+                        duration,
+                    },
+                    at,
+                );
+                self.track_mut(track)
+                    .ok_or(EditError::NoSuchTrack(track))?
+                    .push_clip(clip);
+                Ok(Undo(Cmd::RemoveClip { clip: id }))
+            }
+
+            Cmd::TrimClip {
+                clip,
+                source_in,
+                source_out,
+            } => {
+                if source_out <= source_in {
+                    return Err(EditError::EmptyRange(source_in, source_out));
+                }
+                let target = self.clip_mut(clip).ok_or(EditError::NoSuchClip(clip))?;
+                let before = target.range().ok_or(EditError::NotAMediaClip(clip))?;
+                target.set_range(source_in, source_out);
+                Ok(Undo(Cmd::TrimClip {
+                    clip,
+                    source_in: before.0,
+                    source_out: before.1,
+                }))
+            }
+
+            Cmd::SplitClip { clip, at } => self.split(clip, at),
+
+            Cmd::MoveClip { clip, to } => {
+                let target = self.clip_mut(clip).ok_or(EditError::NoSuchClip(clip))?;
+                let before = target.start();
+                target.set_start(to);
+                Ok(Undo(Cmd::MoveClip { clip, to: before }))
+            }
+
+            Cmd::SetFit { clip, fit } => {
+                let target = self.clip_mut(clip).ok_or(EditError::NoSuchClip(clip))?;
+                let before = target.fit();
+                target.set_fit(fit);
+                Ok(Undo(Cmd::SetFit { clip, fit: before }))
+            }
+
+            Cmd::SetTransform {
+                clip,
+                aspect,
+                transform,
+            } => {
+                let target = self.clip_mut(clip).ok_or(EditError::NoSuchClip(clip))?;
+                match aspect {
+                    None => {
+                        let before = target.transform();
+                        let Some(next) = transform else {
+                            // Removing the shared framing has no meaning: every
+                            // clip has one. Treat it as a reset to the default.
+                            target.set_transform(Transform::default());
+                            return Ok(Undo(Cmd::SetTransform {
+                                clip,
+                                aspect: None,
+                                transform: Some(before),
+                            }));
+                        };
+                        target.set_transform(next);
+                        Ok(Undo(Cmd::SetTransform {
+                            clip,
+                            aspect: None,
+                            transform: Some(before),
+                        }))
+                    }
+                    Some(aspect) => {
+                        let before = target.override_for(aspect);
+                        target.set_transform_for(aspect, transform);
+                        Ok(Undo(Cmd::SetTransform {
+                            clip,
+                            aspect: Some(aspect),
+                            transform: before,
+                        }))
+                    }
+                }
+            }
+
+            Cmd::SetKeyframe {
+                clip,
+                prop,
+                at,
+                value,
+                ease,
+            } => {
+                let target = self.clip_mut(clip).ok_or(EditError::NoSuchClip(clip))?;
+                let replaced = target.set_keyframe(Keyframe {
+                    prop,
+                    at,
+                    value,
+                    ease,
+                });
+                Ok(Undo(match replaced {
+                    Some(old) => Cmd::SetKeyframe {
+                        clip,
+                        prop: old.prop,
+                        at: old.at,
+                        value: old.value,
+                        ease: old.ease,
+                    },
+                    None => Cmd::ClearKeyframe { clip, prop, at },
+                }))
+            }
+
+            Cmd::ClearKeyframe { clip, prop, at } => {
+                let target = self.clip_mut(clip).ok_or(EditError::NoSuchClip(clip))?;
+                Ok(Undo(match target.clear_keyframe(prop, at) {
+                    Some(old) => Cmd::SetKeyframe {
+                        clip,
+                        prop: old.prop,
+                        at: old.at,
+                        value: old.value,
+                        ease: old.ease,
+                    },
+                    // Nothing was there. Reversing nothing is an empty batch.
+                    None => Cmd::Batch(Vec::new()),
+                }))
+            }
+
+            Cmd::RemoveClip { clip } => {
+                let track = self
+                    .track_of_clip(clip)
+                    .ok_or(EditError::NoSuchClip(clip))?;
+                let (index, taken) = self
+                    .track_mut(track)
+                    .ok_or(EditError::NoSuchTrack(track))?
+                    .remove_clip(clip)
+                    .ok_or(EditError::NoSuchClip(clip))?;
+                Ok(Undo(Cmd::RestoreClip {
+                    track,
+                    index,
+                    clip: Box::new(taken),
+                }))
+            }
+
+            Cmd::RestoreClip { track, index, clip } => {
+                let id = clip.id();
+                self.track_mut(track)
+                    .ok_or(EditError::NoSuchTrack(track))?
+                    .insert_clip(index, *clip);
+                Ok(Undo(Cmd::RemoveClip { clip: id }))
+            }
+
+            Cmd::RemoveTrack { track } => {
+                let (index, removed) = self
+                    .remove_track(track)
+                    .ok_or(EditError::NoSuchTrack(track))?;
+                Ok(Undo(Cmd::RestoreTrack {
+                    index,
+                    track: Box::new(removed),
+                }))
+            }
+
+            Cmd::RestoreTrack { index, track } => {
+                let id = track.id();
+                self.insert_track(index, *track);
+                Ok(Undo(Cmd::RemoveTrack { track: id }))
+            }
+
+            Cmd::Batch(commands) => {
+                let mut inverses = Vec::with_capacity(commands.len());
+                for command in commands {
+                    // A batch that fails halfway would leave the document torn.
+                    // Reverse what already ran, then report the error.
+                    match self.apply(command) {
+                        Ok(Undo(inverse)) => inverses.push(inverse),
+                        Err(error) => {
+                            for inverse in inverses.into_iter().rev() {
+                                let _ = self.apply(inverse);
+                            }
+                            return Err(error);
+                        }
+                    }
+                }
+                inverses.reverse();
+                Ok(Undo(Cmd::Batch(inverses)))
+            }
+        }
+    }
+
+    /// Cut a clip in two. The left half keeps the id.
+    fn split(&mut self, clip: ClipId, at: Ticks) -> Result<Undo, EditError> {
+        let (_, target) = self.clip(clip).ok_or(EditError::NoSuchClip(clip))?;
+        let (start, end) = (target.start(), target.end());
+        if at <= start || at >= end {
+            return Err(EditError::SplitOutside {
+                clip,
+                at,
+                start,
+                end,
+            });
+        }
+        let (source_in, source_out) = target.range().ok_or(EditError::NotAMediaClip(clip))?;
+        let cut = source_in + (at - start);
+
+        let right_id = self.mint_clip_id();
+        let track = self
+            .track_of_clip(clip)
+            .ok_or(EditError::NoSuchClip(clip))?;
+
+        let mut right = {
+            let left = self.clip(clip).ok_or(EditError::NoSuchClip(clip))?.1;
+            left.cloned_with_id(right_id)
+        };
+        right.set_range(cut, source_out);
+        right.set_start(at);
+
+        let index = self
+            .track(track)
+            .and_then(|t| t.index_of(clip))
+            .ok_or(EditError::NoSuchClip(clip))?;
+        self.track_mut(track)
+            .ok_or(EditError::NoSuchTrack(track))?
+            .insert_clip(index + 1, right);
+
+        self.clip_mut(clip)
+            .ok_or(EditError::NoSuchClip(clip))?
+            .set_range(source_in, cut);
+
+        // Reverse in this order: take the right half off, then give the left
+        // half its range back. The other order would leave a gap for one step.
+        Ok(Undo(Cmd::Batch(vec![
+            Cmd::RemoveClip { clip: right_id },
+            Cmd::TrimClip {
+                clip,
+                source_in,
+                source_out,
+            },
+        ])))
+    }
+}
+
+/// The history of a session.
+///
+/// It holds inverse commands only. Nothing here knows what the original command
+/// was: undoing an undo produces the redo, through the same `apply`.
+#[derive(Clone, Default, Debug)]
+pub struct UndoStack {
+    undo: Vec<Undo>,
+    redo: Vec<Undo>,
+}
+
+impl UndoStack {
+    /// An empty history.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record the inverse that `Document::apply` returned.
+    ///
+    /// A new command clears the redo branch, the way every editor behaves.
+    pub fn push(&mut self, undo: Undo) {
+        self.undo.push(undo);
+        self.redo.clear();
+    }
+
+    /// Step back. Returns `Ok(false)` when there is nothing to undo.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError`] when the document no longer matches the history.
+    /// The step stays on the stack in that case.
+    pub fn undo(&mut self, document: &mut Document) -> Result<bool, EditError> {
+        let Some(step) = self.undo.pop() else {
+            return Ok(false);
+        };
+        match document.apply(step.0.clone()) {
+            Ok(inverse) => {
+                self.redo.push(inverse);
+                Ok(true)
+            }
+            Err(error) => {
+                self.undo.push(step);
+                Err(error)
+            }
+        }
+    }
+
+    /// Step forward. Returns `Ok(false)` when there is nothing to redo.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EditError`] when the document no longer matches the history.
+    pub fn redo(&mut self, document: &mut Document) -> Result<bool, EditError> {
+        let Some(step) = self.redo.pop() else {
+            return Ok(false);
+        };
+        match document.apply(step.0.clone()) {
+            Ok(inverse) => {
+                self.undo.push(inverse);
+                Ok(true)
+            }
+            Err(error) => {
+                self.redo.push(step);
+                Err(error)
+            }
+        }
+    }
+
+    /// Forget everything. A load of a project calls this.
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    /// How many steps back the history holds.
+    #[must_use]
+    pub fn depth(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// How many steps forward the history holds.
+    #[must_use]
+    pub fn redo_depth(&self) -> usize {
+        self.redo.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edl::Aspect;
+    use crate::time::Rational;
+
+    /// A deterministic generator. The crate depends on three libraries and
+    /// `rand` is not one of them, and a fixed seed is better for a test anyway:
+    /// a failure repeats.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, limit: usize) -> usize {
+            if limit == 0 {
+                0
+            } else {
+                usize::try_from(self.next() % limit as u64).unwrap_or(0)
+            }
+        }
+
+        fn ticks(&mut self, limit: i64) -> Ticks {
+            Ticks(i64::try_from(self.next() % limit.unsigned_abs()).unwrap_or(0))
+        }
+    }
+
+    fn a_project() -> Document {
+        let mut doc = Document::new(Rational::FPS_29_97);
+        doc.apply(Cmd::AddTrack {
+            name: "V1".to_owned(),
+            kind: TrackKind::Video,
+        })
+        .expect("the track must be added");
+        let video = doc_last_track(&doc);
+        for index in 0..3 {
+            doc.apply(Cmd::AddClip {
+                track: video,
+                source: PathBuf::from(format!("footage/take-{index:02}.mp4")),
+                at: Ticks::from_secs(index * 10),
+                source_in: Ticks::ZERO,
+                source_out: Ticks::from_secs(8),
+            })
+            .expect("the clip must be added");
+        }
+        doc
+    }
+
+    fn doc_last_track(doc: &Document) -> TrackId {
+        doc.tracks().last().expect("a track must exist").id()
+    }
+
+    fn clip_ids(doc: &Document) -> Vec<ClipId> {
+        doc.tracks()
+            .iter()
+            .flat_map(|t| t.clips().iter().map(Clip::id))
+            .collect()
+    }
+
+    /// Build one command against whatever the document holds right now.
+    fn a_command(rng: &mut Rng, doc: &Document) -> Cmd {
+        let clips = clip_ids(doc);
+        let tracks: Vec<TrackId> = doc.tracks().iter().map(crate::edl::Track::id).collect();
+        let clip = clips.get(rng.below(clips.len().max(1))).copied();
+        let track = tracks
+            .get(rng.below(tracks.len().max(1)))
+            .copied()
+            .unwrap_or_else(|| doc_last_track(doc));
+
+        match rng.below(9) {
+            0 => Cmd::AddClip {
+                track,
+                source: PathBuf::from("footage/extra.mp4"),
+                at: rng.ticks(900_000),
+                source_in: Ticks::ZERO,
+                source_out: Ticks::from_secs(5),
+            },
+            1 => match clip {
+                Some(clip) => Cmd::TrimClip {
+                    clip,
+                    source_in: Ticks::ZERO,
+                    source_out: rng.ticks(600_000) + Ticks(1),
+                },
+                None => Cmd::Batch(Vec::new()),
+            },
+            2 => match clip {
+                Some(clip) => Cmd::SplitClip {
+                    clip,
+                    at: rng.ticks(900_000),
+                },
+                None => Cmd::Batch(Vec::new()),
+            },
+            3 => Cmd::AddText {
+                track,
+                text: "a caption".to_owned(),
+                at: rng.ticks(900_000),
+                duration: Ticks::from_secs(2),
+                style: TextStyle::default(),
+            },
+            4 => match clip {
+                Some(clip) => Cmd::SetKeyframe {
+                    clip,
+                    prop: [Prop::X, Prop::Y, Prop::Scale, Prop::Opacity][rng.below(4)],
+                    at: rng.ticks(200_000),
+                    value: Value::Number(0.25),
+                    ease: Ease::Linear,
+                },
+                None => Cmd::Batch(Vec::new()),
+            },
+            5 => match clip {
+                Some(clip) => Cmd::MoveClip {
+                    clip,
+                    to: rng.ticks(900_000),
+                },
+                None => Cmd::Batch(Vec::new()),
+            },
+            6 => match clip {
+                Some(clip) => Cmd::SetTransform {
+                    clip,
+                    aspect: if rng.below(2) == 0 {
+                        None
+                    } else {
+                        Some(Aspect::Portrait)
+                    },
+                    transform: Some(Transform::new(0.4, 0.6, 1.5, 10.0, 0.9)),
+                },
+                None => Cmd::Batch(Vec::new()),
+            },
+            7 => match clip {
+                Some(clip) => Cmd::RemoveClip { clip },
+                None => Cmd::Batch(Vec::new()),
+            },
+            _ => Cmd::AddTrack {
+                name: "A1".to_owned(),
+                kind: TrackKind::Audio,
+            },
+        }
+    }
+
+    /// 🔑 The `Done when` of TASK-0105.
+    ///
+    /// The id counter is left out of the comparison ON PURPOSE. It only ever
+    /// goes up, and that is the point: an id that came back after an undo would
+    /// alias a stale reference held by the UI or by an MCP client. The test
+    /// asserts that separately.
+    #[test]
+    fn one_hundred_random_sequences_undo_back_to_the_start() {
+        // 🔴 A run where every command failed would pass this test in silence.
+        // These counters make the test able to go red for the right reason.
+        let mut applied = 0_usize;
+        let mut rejected = 0_usize;
+        let mut sequences_that_changed_something = 0_usize;
+
+        for seed in 1..=100_u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let start = a_project();
+            let mut doc = start.clone();
+
+            let mut history = Vec::new();
+            let length = 3 + rng.below(12);
+            for _ in 0..length {
+                let cmd = a_command(&mut rng, &doc);
+                // A command that fails must leave the document alone, so a
+                // rejected command simply does not join the history.
+                let before = doc.tracks().to_vec();
+                match doc.apply(cmd) {
+                    Ok(undo) => {
+                        applied += 1;
+                        history.push(undo);
+                    }
+                    Err(_) => {
+                        rejected += 1;
+                        assert_eq!(
+                            doc.tracks(),
+                            before.as_slice(),
+                            "seed {seed}: a failed command changed the document"
+                        );
+                    }
+                }
+            }
+
+            if doc.tracks() != start.tracks() {
+                sequences_that_changed_something += 1;
+            }
+
+            for undo in history.into_iter().rev() {
+                doc.apply(undo.0)
+                    .unwrap_or_else(|e| panic!("seed {seed}: an undo failed: {e}"));
+            }
+
+            assert_eq!(
+                doc.tracks(),
+                start.tracks(),
+                "seed {seed}: the project did not return to its start"
+            );
+            assert_eq!(doc.timebase(), start.timebase(), "seed {seed}");
+        }
+
+        assert!(
+            applied > 400,
+            "only {applied} commands ran and {rejected} were rejected. \
+             The test would pass on an empty run, so it must show that it did work"
+        );
+        assert!(
+            sequences_that_changed_something > 90,
+            "only {sequences_that_changed_something} of 100 sequences changed the project. \
+             Undo cannot be measured on a project that never moved"
+        );
+        assert!(
+            rejected > 0,
+            "no command was rejected in 100 sequences. The error paths went untested"
+        );
+    }
+
+    #[test]
+    fn the_id_counter_never_goes_backwards_after_an_undo() {
+        let mut doc = a_project();
+        let undo = doc
+            .apply(Cmd::AddClip {
+                track: doc_last_track(&doc),
+                source: PathBuf::from("footage/extra.mp4"),
+                at: Ticks::ZERO,
+                source_in: Ticks::ZERO,
+                source_out: Ticks::from_secs(1),
+            })
+            .expect("the clip must be added");
+        let minted = clip_ids(&doc).last().copied().expect("a clip exists");
+        doc.apply(undo.0).expect("the undo must run");
+
+        // Add another clip. It must NOT reuse the id that undo took away.
+        doc.apply(Cmd::AddClip {
+            track: doc_last_track(&doc),
+            source: PathBuf::from("footage/other.mp4"),
+            at: Ticks::ZERO,
+            source_in: Ticks::ZERO,
+            source_out: Ticks::from_secs(1),
+        })
+        .expect("the clip must be added");
+        let next = clip_ids(&doc).last().copied().expect("a clip exists");
+        assert_ne!(minted, next, "an undone id came back and can alias");
+    }
+
+    #[test]
+    fn a_split_cuts_the_source_at_the_right_tick_and_undoes_in_one_step() {
+        let mut doc = a_project();
+        let first = clip_ids(&doc)[0];
+        let before = doc.clip(first).expect("the clip exists").1.clone();
+
+        let undo = doc
+            .apply(Cmd::SplitClip {
+                clip: first,
+                at: Ticks::from_secs(3),
+            })
+            .expect("the split must run");
+
+        assert_eq!(doc.clip_count(), 4, "the split must add one clip");
+        let left = doc.clip(first).expect("the left half stays").1;
+        assert_eq!(left.start(), before.start());
+        assert_eq!(left.duration(), Ticks::from_secs(3));
+        let right = doc.tracks()[0].clips()[1].clone();
+        assert_eq!(right.start(), Ticks::from_secs(3));
+        assert_eq!(right.duration(), Ticks::from_secs(5));
+        // No frame is lost or repeated at the cut.
+        assert_eq!(left.end(), right.start());
+
+        doc.apply(undo.0).expect("the undo must run");
+        assert_eq!(doc.clip_count(), 3);
+        assert_eq!(doc.clip(first).expect("the clip is back").1, &before);
+    }
+
+    #[test]
+    fn a_split_outside_the_clip_reports_where_the_clip_is() {
+        let mut doc = a_project();
+        let first = clip_ids(&doc)[0];
+        let error = doc
+            .apply(Cmd::SplitClip {
+                clip: first,
+                at: Ticks::from_secs(90),
+            })
+            .expect_err("a split outside the clip must fail");
+        match error {
+            EditError::SplitOutside {
+                clip, start, end, ..
+            } => {
+                assert_eq!(clip, first);
+                assert_eq!(start, Ticks::ZERO);
+                assert_eq!(end, Ticks::from_secs(8));
+            }
+            other => panic!("the wrong error came back: {other}"),
+        }
+        assert_eq!(doc.clip_count(), 3, "a failed split must change nothing");
+    }
+
+    #[test]
+    fn bad_input_reports_an_error_and_never_panics() {
+        let mut doc = a_project();
+        let ghost_track = TrackId::for_test(9_999);
+        let ghost_clip = ClipId::for_test(9_999);
+
+        let errors = [
+            doc.apply(Cmd::AddClip {
+                track: ghost_track,
+                source: PathBuf::from("x.mp4"),
+                at: Ticks::ZERO,
+                source_in: Ticks::ZERO,
+                source_out: Ticks::from_secs(1),
+            }),
+            doc.apply(Cmd::TrimClip {
+                clip: ghost_clip,
+                source_in: Ticks::ZERO,
+                source_out: Ticks::from_secs(1),
+            }),
+            doc.apply(Cmd::AddClip {
+                track: doc_last_track(&doc),
+                source: PathBuf::from("x.mp4"),
+                at: Ticks::ZERO,
+                source_in: Ticks::from_secs(5),
+                source_out: Ticks::from_secs(2),
+            }),
+            doc.apply(Cmd::RemoveClip { clip: ghost_clip }),
+        ];
+        for error in errors {
+            assert!(error.is_err(), "bad input must report an error");
+        }
+        assert_eq!(doc.clip_count(), 3, "no failed command may change anything");
+    }
+
+    /// A keyframe is stored and it drives nothing yet. That is correct for this
+    /// sprint, and it must be stated, or somebody will read the empty draw path
+    /// as a bug.
+    #[test]
+    fn a_keyframe_is_stored_and_changes_no_framing() {
+        let mut doc = a_project();
+        let clip = clip_ids(&doc)[0];
+        let framing_before = doc.clip(clip).expect("the clip exists").1.transform();
+
+        let undo = doc
+            .apply(Cmd::SetKeyframe {
+                clip,
+                prop: Prop::Scale,
+                at: Ticks::from_secs(1),
+                value: Value::Number(2.0),
+                ease: Ease::InOut,
+            })
+            .expect("the keyframe must be stored");
+
+        let stored = doc.clip(clip).expect("the clip exists").1;
+        assert_eq!(stored.keyframes().len(), 1);
+        assert_eq!(
+            stored
+                .keyframe(Prop::Scale, Ticks::from_secs(1))
+                .map(|k| k.value),
+            Some(Value::Number(2.0))
+        );
+        assert_eq!(
+            stored.transform(),
+            framing_before,
+            "a keyframe must not move the clip until the renderer reads it"
+        );
+        assert_eq!(stored.transform_for(Aspect::Portrait), framing_before);
+
+        doc.apply(undo.0).expect("the undo must run");
+        assert_eq!(
+            doc.clip(clip).expect("the clip exists").1.keyframes().len(),
+            0
+        );
+    }
+
+    #[test]
+    fn writing_a_keyframe_twice_undoes_to_the_first_value() {
+        let mut doc = a_project();
+        let clip = clip_ids(&doc)[0];
+        let at = Ticks::from_secs(1);
+        doc.apply(Cmd::SetKeyframe {
+            clip,
+            prop: Prop::Opacity,
+            at,
+            value: Value::Number(0.25),
+            ease: Ease::Linear,
+        })
+        .expect("the first write must run");
+        let undo = doc
+            .apply(Cmd::SetKeyframe {
+                clip,
+                prop: Prop::Opacity,
+                at,
+                value: Value::Number(0.75),
+                ease: Ease::Out,
+            })
+            .expect("the second write must run");
+
+        doc.apply(undo.0).expect("the undo must run");
+        let back = doc
+            .clip(clip)
+            .expect("the clip exists")
+            .1
+            .keyframe(Prop::Opacity, at)
+            .expect("the keyframe stays");
+        assert_eq!(back.value, Value::Number(0.25));
+        assert_eq!(back.ease, Ease::Linear, "the ease must come back too");
+    }
+
+    #[test]
+    fn text_is_stored_with_a_size_that_carries_no_pixels() {
+        let mut doc = a_project();
+        let track = doc_last_track(&doc);
+        doc.apply(Cmd::AddText {
+            track,
+            text: "SUBSCRIBE".to_owned(),
+            at: Ticks::from_secs(1),
+            duration: Ticks::from_secs(3),
+            style: TextStyle::default(),
+        })
+        .expect("the text must be added");
+
+        let added = doc.tracks()[0].clips().last().expect("the clip exists");
+        assert_eq!(added.text(), Some("SUBSCRIBE"));
+        assert_eq!(added.duration(), Ticks::from_secs(3));
+        assert_eq!(added.path(), None);
+        match added.source() {
+            ClipSource::Text { style, .. } => {
+                assert!(
+                    style.size > 0.0 && style.size < 1.0,
+                    "a fraction, not a size"
+                );
+            }
+            other => panic!("the wrong source came back: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_undo_stack_walks_back_and_forward_through_apply() {
+        let mut doc = a_project();
+        let mut history = UndoStack::new();
+        let track = doc_last_track(&doc);
+
+        for index in 0..3 {
+            let undo = doc
+                .apply(Cmd::AddClip {
+                    track,
+                    source: PathBuf::from(format!("footage/new-{index}.mp4")),
+                    at: Ticks::from_secs(60 + index),
+                    source_in: Ticks::ZERO,
+                    source_out: Ticks::from_secs(1),
+                })
+                .expect("the clip must be added");
+            history.push(undo);
+        }
+        assert_eq!(doc.clip_count(), 6);
+        assert_eq!(history.depth(), 3);
+
+        assert!(history.undo(&mut doc).expect("undo runs"));
+        assert!(history.undo(&mut doc).expect("undo runs"));
+        assert_eq!(doc.clip_count(), 4);
+        assert_eq!(history.redo_depth(), 2);
+
+        assert!(history.redo(&mut doc).expect("redo runs"));
+        assert_eq!(doc.clip_count(), 5);
+
+        // A new command cuts the redo branch, the way every editor behaves.
+        let undo = doc
+            .apply(Cmd::MoveClip {
+                clip: clip_ids(&doc)[0],
+                to: Ticks::from_secs(30),
+            })
+            .expect("the move must run");
+        history.push(undo);
+        assert_eq!(history.redo_depth(), 0);
+        assert!(!history.redo(&mut doc).expect("redo reports nothing to do"));
+
+        while history.undo(&mut doc).expect("undo runs") {}
+        assert_eq!(doc.clip_count(), 3, "the whole session unwinds");
+    }
+
+    #[test]
+    fn a_batch_that_fails_halfway_leaves_the_document_alone() {
+        let mut doc = a_project();
+        let track = doc_last_track(&doc);
+        let before = doc.tracks().to_vec();
+
+        let error = doc
+            .apply(Cmd::Batch(vec![
+                Cmd::AddClip {
+                    track,
+                    source: PathBuf::from("footage/good.mp4"),
+                    at: Ticks::ZERO,
+                    source_in: Ticks::ZERO,
+                    source_out: Ticks::from_secs(1),
+                },
+                Cmd::TrimClip {
+                    clip: ClipId::for_test(9_999),
+                    source_in: Ticks::ZERO,
+                    source_out: Ticks::from_secs(1),
+                },
+            ]))
+            .expect_err("the batch must fail");
+
+        assert!(matches!(error, EditError::NoSuchClip(_)));
+        assert_eq!(
+            doc.tracks(),
+            before.as_slice(),
+            "a torn batch is worse than a rejected one"
+        );
+    }
+
+    #[test]
+    fn a_command_survives_a_round_trip_through_json() {
+        let cmd = Cmd::SetKeyframe {
+            clip: ClipId::for_test(9_999),
+            prop: Prop::Scale,
+            at: Ticks::from_secs(2),
+            value: Value::Number(1.5),
+            ease: Ease::InOut,
+        };
+        let json = serde_json::to_string(&cmd).expect("a command must serialize");
+        let back: Cmd = serde_json::from_str(&json).expect("a command must deserialize");
+        assert_eq!(back, cmd, "the autosave log depends on this round trip");
+    }
+}

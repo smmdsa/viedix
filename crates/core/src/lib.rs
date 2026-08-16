@@ -16,12 +16,15 @@
 //! `serde_json`, and `thiserror`, and on nothing else. `tests/dependencies.rs`
 //! fails the build when that list grows.
 //!
-//! `TASK-0105` adds the command bus, and `TASK-0106` the file on disk.
+//! `TASK-0106` adds the file on disk.
 
+pub mod cmd;
 pub mod edl;
 pub mod time;
 
+pub use cmd::{Cmd, EditError, Undo, UndoStack};
 pub use edl::{
-    Aspect, Clip, ClipId, ClipSource, Document, FitMode, Track, TrackId, TrackKind, Transform,
+    Aspect, Clip, ClipId, ClipSource, Document, Ease, FitMode, Keyframe, Prop, TextAlign,
+    TextStyle, Track, TrackId, TrackKind, Transform, Value,
 };
 pub use time::{Rational, TICKS_PER_SECOND, Ticks};
