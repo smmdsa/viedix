@@ -16,9 +16,12 @@
 //! `serde_json`, and `thiserror`, and on nothing else. `tests/dependencies.rs`
 //! fails the build when that list grows.
 //!
-//! `TASK-0104` adds the EDL, `TASK-0105` the command bus, and `TASK-0106` the
-//! file on disk.
+//! `TASK-0105` adds the command bus, and `TASK-0106` the file on disk.
 
+pub mod edl;
 pub mod time;
 
+pub use edl::{
+    Aspect, Clip, ClipId, ClipSource, Document, FitMode, Track, TrackId, TrackKind, Transform,
+};
 pub use time::{Rational, TICKS_PER_SECOND, Ticks};
