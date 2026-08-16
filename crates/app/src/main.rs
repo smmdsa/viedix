@@ -8,7 +8,10 @@
 //! workspace, so `cargo run -p vedit-app` says something true.
 
 fn main() {
-    println!("vedit {} — the workspace builds.", env!("CARGO_PKG_VERSION"));
+    println!(
+        "vedit {} — the workspace builds.",
+        env!("CARGO_PKG_VERSION")
+    );
     println!("No window yet. TASK-0203 draws the timeline.");
     println!("Run `node tools/sprint.mjs next` to see the next task.");
 }

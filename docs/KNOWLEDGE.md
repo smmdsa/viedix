@@ -25,8 +25,33 @@ puede repetir.
 
 ## Números medidos
 
-_Vacío. Acá van: peor frame time durante un scrub (`TASK-0204`), duración de un
-export de 10 s (`TASK-0302`), y el delta audio/video del mux (`TASK-0304`)._
+### La base 90000 NO representa 23.976 de forma exacta — y el round trip aguanta igual
+
+**Medido el 2026-08-16, `TASK-0103`, en `crates/core/src/time.rs`.**
+
+| fps | ticks por frame | exacto |
+|---|---|---|
+| 24 | 3750 | sí |
+| 25 | 3600 | sí |
+| 30 | 3000 | sí |
+| **29.97** (30000/1001) | **3003** | **sí** |
+| **23.976** (24000/1001) | **3753,75** | **NO** |
+
+90000 divide exacto por 24, 25, 30, 50 y 60, y aguanta 29.97 sin resto. Con
+23.976 sobra un cuarto de tick por frame.
+
+🔑 **Por qué igual no hay drift:** los constructores redondean al tick más cercano,
+así que el error queda bajo medio tick contra un frame de 3753 ticks. Al volver,
+`ticks * fps.num / (90000 * fps.den)` cae dentro de ±0,00014 frames y redondea al
+mismo número. `ticks_round_trip_at_23_976_over_100000_frames` lo mide sobre 100.000
+frames, y `ticks_round_trip_at_29_97_over_100000_frames` mide además que a 29.97 el
+valor es `frame * 3003` exacto, sin redondeo.
+
+⛔ **Lo que esto NO dice:** nada sobre VFR. Un archivo con framerate variable no
+tiene "un" fps que meter en estas cuentas. Eso lo mide `TASK-0201` y lo decide `D2`.
+
+_Faltan: peor frame time durante un scrub (`TASK-0204`), duración de un export de
+10 s (`TASK-0302`), y el delta audio/video del mux (`TASK-0304`)._
 
 ## Gotchas
 

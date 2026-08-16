@@ -19,16 +19,28 @@ const ALLOWED: [&str; 3] = ["serde", "serde_json", "thiserror"];
 
 /// Names that must never appear, with the reason to report when they do.
 const BANNED: [(&str, &str); 12] = [
-    ("wgpu", "a GPU type in the document breaks the headless test"),
-    ("egui", "the UI sends commands; it does not live in the document"),
-    ("eframe", "the UI sends commands; it does not live in the document"),
+    (
+        "wgpu",
+        "a GPU type in the document breaks the headless test",
+    ),
+    (
+        "egui",
+        "the UI sends commands; it does not live in the document",
+    ),
+    (
+        "eframe",
+        "the UI sends commands; it does not live in the document",
+    ),
     ("glyphon", "text shaping belongs to `render`"),
     ("cosmic-text", "text shaping belongs to `render`"),
     ("ffmpeg", "a codec in the document breaks the headless test"),
     ("gstreamer", "decision D1 must not reach this crate"),
     ("symphonia", "audio decode belongs to `media`"),
     ("cpal", "audio playback belongs to `app`"),
-    ("rmcp", "the MCP server wraps commands; it does not define them"),
+    (
+        "rmcp",
+        "the MCP server wraps commands; it does not define them",
+    ),
     ("vedit-media", "core must not depend on a sibling crate"),
     ("vedit-render", "core must not depend on a sibling crate"),
 ];

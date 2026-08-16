@@ -16,5 +16,9 @@
 //! `serde_json`, and `thiserror`, and on nothing else. `tests/dependencies.rs`
 //! fails the build when that list grows.
 //!
-//! The crate is empty today. `TASK-0103` adds the time type, `TASK-0104` the
-//! EDL, `TASK-0105` the command bus, and `TASK-0106` the file on disk.
+//! `TASK-0104` adds the EDL, `TASK-0105` the command bus, and `TASK-0106` the
+//! file on disk.
+
+pub mod time;
+
+pub use time::{Rational, TICKS_PER_SECOND, Ticks};
