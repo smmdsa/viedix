@@ -1,0 +1,21 @@
+[package]
+name = "vedit-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The document: time, EDL, the command bus, and undo. No GPU, no codec."
+
+# 🔴 THE DEPENDENCY RULE
+# This list may hold serde, serde_json, and thiserror. Nothing else.
+# `tests/dependencies.rs` reads this file and fails when the list grows.
+# Why: `core` must stay testable with no GPU and no codec, and it must survive
+# decision D1. See CLAUDE.md, section "Workspace layout".
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"

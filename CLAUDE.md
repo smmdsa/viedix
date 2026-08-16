@@ -20,11 +20,11 @@ that the user watches on screen.
 ## Commands
 
 ```bash
-cargo run -p app                  # start the editor
-cargo build --release             # build the release binary
-cargo test --workspace            # run all tests
-cargo test -p core edl::split     # run one test by path
-cargo test -p core -- --nocapture # run tests and show stdout
+cargo run -p vedit-app                  # start the editor
+cargo build --release                   # build the release binary
+cargo test --workspace                  # run all tests
+cargo test -p vedit-core edl::split     # run one test by name
+cargo test -p vedit-core -- --nocapture # run tests and show stdout
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
@@ -68,16 +68,25 @@ Three open decisions block work today: `D1` (own engine or GES), `D2` (VFR), and
 
 ## Workspace layout
 
-| Crate    | Owns                                                           |
-| -------- | -------------------------------------------------------------- |
-| `core`   | EDL types, `Cmd` enum, apply and undo, `Ticks`, project I/O     |
-| `media`  | probe, decode, frame cache, audio decode and resample           |
-| `render` | wgpu composition, text with `cosmic-text` + `glyphon`, export   |
-| `app`    | egui UI, timeline canvas, playback transport                    |
-| `mcp`    | `rmcp` server, one tool per `Cmd`, preview frames               |
+| Directory        | Package        | Owns                                                         |
+| ---------------- | -------------- | ------------------------------------------------------------ |
+| `crates/core`    | `vedit-core`   | EDL types, `Cmd` enum, apply and undo, `Ticks`, project I/O   |
+| `crates/media`   | `vedit-media`  | probe, decode, frame cache, audio decode and resample         |
+| `crates/render`  | `vedit-render` | wgpu composition, text with `cosmic-text` + `glyphon`, export |
+| `crates/app`     | `vedit-app`    | egui UI, timeline canvas, playback transport. Binary `vedit`  |
+| `crates/mcp`     | `vedit-mcp`    | `rmcp` server, one tool per `Cmd`, preview frames             |
 
-`core` must not depend on `app`, `render`, or `media`. Keep `core` free of GPU
-and codec types. This rule keeps the document testable without hardware.
+Every package carries the `vedit-` prefix on purpose. A package named `core`
+shadows the `core` crate of the language at every call site.
+
+`vedit-core` must not depend on `app`, `render`, or `media`. Keep it free of GPU
+and codec types. This rule keeps the document testable without hardware, and it
+keeps the document out of decision `D1`.
+
+**The build enforces the rule.** `crates/core/tests/dependencies.rs` reads the
+manifest and fails when the dependency list grows past `serde`, `serde_json`, and
+`thiserror`. A fourth test feeds the checker a broken manifest, so the checker
+cannot pass by being blind.
 
 ## The command bus — the one rule that matters
 

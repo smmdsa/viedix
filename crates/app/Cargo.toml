@@ -1,0 +1,17 @@
+[package]
+name = "vedit-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The egui shell: timeline, preview, and transport."
+
+[[bin]]
+name = "vedit"
+path = "src/main.rs"
+
+[dependencies]
+vedit-core = { path = "../core" }
+vedit-media = { path = "../media" }
+vedit-render = { path = "../render" }
+vedit-mcp = { path = "../mcp" }

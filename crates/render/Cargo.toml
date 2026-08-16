@@ -1,0 +1,14 @@
+[package]
+name = "vedit-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "GPU composite, text, and the export path. Takes the canvas as a parameter."
+
+[dependencies]
+vedit-core = { path = "../core" }
+vedit-media = { path = "../media" }
+
+[lints.rust]
+missing_docs = "warn"

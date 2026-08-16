@@ -1,0 +1,13 @@
+[package]
+name = "vedit-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "The embedded MCP server. One tool per command, and no logic of its own."
+
+[dependencies]
+vedit-core = { path = "../core" }
+
+[lints.rust]
+missing_docs = "warn"
