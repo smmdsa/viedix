@@ -11,7 +11,57 @@ formato de dato.
 
 ## Toolchain
 
-_Vacío. `TASK-0102` escribe acá la versión de ffmpeg y la lista de encoders NVENC._
+### El entorno de desarrollo es WSL2, y tiene GPU, NVENC y WSLg
+
+**Medido el 2026-08-16.** Comandos en cada fila; todos corren desde `/mnt/e`.
+
+| qué | valor | cómo se midió |
+|---|---|---|
+| ffmpeg | **4.4.2-0ubuntu0.22.04.1**, GPL, con x264 y x265 | `ffmpeg -version` |
+| ffmpeg.exe del host | **no visible desde WSL** — el PATH de Windows no está expuesto | `which ffmpeg.exe` |
+| encoders NVENC | `h264_nvenc` · `hevc_nvenc` | `ffmpeg -encoders \| grep nvenc` |
+| hwaccels de decode | `cuda` · `vaapi` · `qsv` · `drm` · `opencl` · `vdpau` | `ffmpeg -hwaccels` |
+| GPU en WSL | `/dev/dri/card0` y `renderD128` | `ls /dev/dri` |
+| librerías NVIDIA | `libnvidia-encode.so` · `libnvcuvid.so` · `libd3d12.so` · `libcuda.so` | `ls /usr/lib/wsl/lib` |
+| WSLg | activo. `DISPLAY=:0`, `WAYLAND_DISPLAY=wayland-0` | `echo $DISPLAY` |
+| rust en WSL | 1.93.1, target `x86_64-unknown-linux-gnu` | `rustup target list --installed` |
+| rust en Windows | **1.96.0**, target `x86_64-pc-windows-msvc` | `/mnt/c/Users/mrtia/.cargo/bin/cargo.exe --version` |
+| captura de pantalla en WSL | **ninguna instalada** (`grim`, `import`, `scrot` ausentes) | `which grim import scrot` |
+
+🔑 **WSLg cambia el costo del ojo del user.** Una app egui compilada en WSL abre una
+ventana real en el escritorio de Windows. El user no necesita compilar nada para
+mirar: corre `cargo run -p vedit-app` y ve.
+
+⛔ **Lo que esto NO dice:** que el binario de Windows nativo se comporte igual. Son
+dos builds distintas. Ver la decisión `D4` en `docs/BACKLOG.md`.
+
+### NVENC corre de verdad, y el pipe de rawvideo también
+
+**Medido el 2026-08-16, con dos encodes reales, no con una lista de features.**
+
+```bash
+# 1. NVENC sobre la 3070 Ti: 1920x1080, 30 fps, 2 s
+ffmpeg -f lavfi -i testsrc=size=1920x1080:rate=30:duration=2 \
+       -c:v h264_nvenc -pix_fmt yuv420p -y nvenc-probe.mp4
+# → 107.856 bytes, h264, 1920x1080, 30/1
+
+# 2. EL CAMINO DEL EXPORT DE EP-03: RGBA por stdin -> NVENC -> mp4
+<generador de frames> | ffmpeg -f rawvideo -pixel_format rgba \
+       -video_size 640x360 -framerate 30 -i - \
+       -c:v h264_nvenc -pix_fmt yuv420p \
+       -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
+       -y pipe-16x9.mp4
+# → nb_frames=30 (30 entraron, 30 salieron), color_space=bt709, color_range=tv
+```
+
+🔑 **El seam completo de `TASK-0302` está medido antes de escribirlo:** la invocación,
+el formato de píxel, el etiquetado de color explícito, y el conteo de frames que cierra.
+Queda por medir en Rust: **el stride del readback de `wgpu`**, que alinea las filas a
+256 bytes y corta la imagen si se copia de una.
+
+⛔ **Lo que NO se midió:** ningún archivo real. Los dos son sintéticos (`testsrc` y un
+generador de bytes). El color de una fuente real, con su matriz y su rango declarados,
+lo mide `TASK-0202`.
 
 ## Medios de referencia
 
@@ -52,6 +102,41 @@ tiene "un" fps que meter en estas cuentas. Eso lo mide `TASK-0201` y lo decide `
 
 _Faltan: peor frame time durante un scrub (`TASK-0204`), duración de un export de
 10 s (`TASK-0302`), y el delta audio/video del mux (`TASK-0304`)._
+
+### wgpu bajo WSLg: Vulkan sí, OpenGL no
+
+**Medido el 2026-08-16, `TASK-0203`.** Tres corridas del mismo binario:
+
+| backend | resultado |
+|---|---|
+| automático (el default de wgpu) | `RequestDeviceError(Device(Lost))` |
+| `WGPU_BACKEND=gl` | `RequestDeviceError(Device(Lost))` |
+| **`WGPU_BACKEND=vulkan`** | **abre la ventana y renderiza** |
+
+La app ahora elige los backends a mano en `crates/app/src/main.rs`:
+`VULKAN | DX12 | METAL`. **OpenGL queda afuera a propósito**, y DX12 se queda en
+la lista para que el build nativo de Windows elija el correcto allá.
+
+⚠️ **Antes de eso hubo un error más chico y más traicionero:** pedir `eframe` con
+`--no-default-features` deja a `wgpu` sin ningún backend compilado, y la app panica
+con *"No wgpu backend feature that is implemented for the target platform was
+enabled"*. La cura es declarar `wgpu` como dependencia directa **en la misma major
+que la que usa eframe** (0.32 → wgpu 25). Con otra major, las features caen en una
+segunda copia del crate y no pasa nada.
+
+### El agente puede mirar la UI antes que vos
+
+`cargo run -p vedit-app -- --screenshot <ruta.png> [--playhead <segundos>]` renderiza
+la ventana real, guarda un PNG y sale.
+
+🔑 **Existe para proteger el ojo del user, que es el cuello medido del proyecto.**
+El agente mira el PNG, arregla lo obviamente roto, y recién ahí pide el vistazo.
+En la primera corrida encontró dos cosas sin gastarte nada: el zoom inicial mostraba
+11 segundos de un proyecto de 2:02, y el nombre de un clip se desbordaba fuera de su
+rectángulo.
+
+⛔ **No reemplaza el veredicto.** El agente mirando su propio PNG no es tu ojo. Y un
+PNG no dice nada del *feel* de un scrub, que es lo que mide `TASK-0204`.
 
 ## Gotchas
 

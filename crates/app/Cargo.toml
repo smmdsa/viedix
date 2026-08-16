@@ -15,3 +15,11 @@ vedit-core = { path = "../core" }
 vedit-media = { path = "../media" }
 vedit-render = { path = "../render" }
 vedit-mcp = { path = "../mcp" }
+eframe = { version = "0.32.3", default-features = false, features = ["wgpu", "default_fonts", "wayland", "x11"] }
+image = { version = "0.25.9", default-features = false, features = ["png"] }
+# 📌 This must stay on the SAME major as the wgpu that eframe pulls, or the
+# features land on a second copy of the crate and the backend list stays empty.
+# eframe 0.32 uses wgpu 25. Measured on 2026-08-16: without this line the app
+# panics with "No wgpu backend feature that is implemented for the target
+# platform was enabled".
+wgpu = { version = "25", default-features = false, features = ["vulkan", "gles", "wgsl"] }
