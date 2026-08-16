@@ -58,7 +58,19 @@ Run `node tools/sprint.mjs list --epic EP-02`.
 
 ## Verdicts
 
-The user writes this section. The agent never writes here.
+The user speaks. The agent copies the words and never invents them.
+
+### 2026-08-16 · `TASK-0203` · the still picture only
+
+> "el shots timeline.png lo veo y lo veo muy bien"
+
+**What this verdict covers:** the render. The lanes, the clips, the ruler, the
+labels, the fit of a 2:02 project, and the playhead at 0:47.
+
+⛔ **What it does NOT cover, and the task stays open for it:** the user had no
+`.exe` to run, so nobody dragged the playhead and nobody turned the wheel. The
+`Done when` of `TASK-0203` asks for both. **A still picture cannot report that a
+zoom feels anchored to the cursor.**
 
 ## Out of scope
 

@@ -28,10 +28,16 @@ y `sprint next` las saltea diciendo cuál las traba.
 
 | id | pregunta | qué destraba |
 |---|---|---|
-| `D1` | ¿Motor propio sobre `wgpu`, o GStreamer Editing Services (GES)? | EP-02 entera. GES da un NLE hecho y deps pesadas en Windows; el motor propio da control fino y cuesta el pipeline de decode |
-| `D2` | VFR: ¿normalizar a CFR al importar, o guardar los PTS reales? | El diseño de seek y de export. `TASK-0201` mide primero, la decisión viene después |
-| `D3` | ¿Encoder x264 por CLI, o NVENC? | `TASK-0302`. **Ya hay medición:** `h264_nvenc` y `hevc_nvenc` corren en WSL sobre la 3070 Ti, y el pipe de rawvideo cierra 30 frames de 30. Ver `docs/KNOWLEDGE.md` |
-| `D4` | ¿Dónde corre la app: WSL con WSLg, Windows nativo, o las dos? | El loop de trabajo entero. **Medido el 2026-08-16:** WSLg abre ventana real, hay GPU en `/dev/dri`, NVENC anda, y el agente puede sacarse capturas solo. Windows nativo tiene cargo 1.96 con `x86_64-pc-windows-msvc` y es el target de envío. Recomendación del agente: **desarrollar en WSL y comprobar en Windows antes de que algo salga** |
+| `D2` | VFR: ¿normalizar a CFR al importar, o guardar los PTS reales? | El diseño de seek y de export. **`TASK-0201` mide primero**, la decisión viene después. Es la única abierta hoy |
+
+**Respondidas el 2026-08-16.** El detalle y el porqué de cada una viven en
+`docs/KNOWLEDGE.md`, sección "Decisiones técnicas con su porqué".
+
+| id | respuesta |
+|---|---|
+| ✅ `D1` | Motor propio: `wgpu` para componer, ffmpeg CLI para decode. GES descartado |
+| ✅ `D3` | NVENC por CLI, con x264 de respaldo. El encoder es un parámetro |
+| ✅ `D4` | *"desarrollamos en wsl ejecutamos en windows"* |
 
 ## Fuera de sprint — todavía sin comprometer
 

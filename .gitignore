@@ -1,5 +1,8 @@
 # Rust
 /target/
+# The Windows build keeps its own tree. Decision D4: we develop in WSL and run on
+# Windows, and one shared target/ makes each toolchain redo the other's work.
+/target-windows/
 **/*.rs.bk
 
 # Media that this repo must never carry

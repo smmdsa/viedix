@@ -5,7 +5,6 @@ epic: EP-02
 work: M
 eye: NONE
 owner: agent
-needs-decision: D1
 refs:
   - CLAUDE.md
 ---

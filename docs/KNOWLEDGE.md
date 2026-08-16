@@ -146,5 +146,59 @@ color BT.709 vs BT.601, ffmpeg en Windows, licencias._
 
 ## Decisiones técnicas con su porqué
 
-_Vacío. Cuando `D1`, `D2` o `D3` se respondan, la respuesta y su razón vienen acá,
-con fecha y con quién la decidió._
+### `D1` — Motor propio: wgpu para componer, ffmpeg CLI para decode
+
+**Decidida por el user el 2026-08-16.** GES queda descartado.
+
+**Por qué, con lo medido ese mismo día:** el camino entero ya funciona. ffmpeg 4.4.2
+decodifica, wgpu compone y abre ventana bajo WSLg y bajo Windows con DX12, y el pipe
+de rawvideo hacia NVENC cierra 30 frames de 30. GES habría traído dependencias
+pesadas en Windows para resolver algo que ya anda, y a cambio de menos control sobre
+la composición — que es justo donde vive el requisito de 16:9 y 9:16.
+
+**Lo que esta decisión nos deja como trabajo propio, y no es poco:** el seek por GOP
+y el cache de frames (`TASK-0204`). Ahí es donde GES habría ayudado de verdad.
+
+📌 `core` no se toca. Se diseñó para sobrevivir a las dos respuestas, y sobrevivió.
+
+### `D3` — NVENC por CLI, con x264 de respaldo
+
+**Decidida por el user el 2026-08-16.** El encoder queda como parámetro del export,
+no como una constante: cambiarlo cuesta una línea, y una máquina sin GPU NVIDIA cae
+a x264 sin tocar código.
+
+### `D4` — Se desarrolla en WSL y se ejecuta en Windows
+
+**Decidida por el user el 2026-08-16.** Sus palabras: *"desarrollamos en wsl
+ejecutamos en windows"*.
+
+**Cómo se compila cada lado, desde WSL, siempre desde `/mnt/e/video-editor`:**
+
+```bash
+# Linux, para el loop rápido del agente y para las capturas
+cargo build -p vedit-app
+./target/debug/vedit --screenshot shots/x.png --playhead 47
+
+# Windows, el binario que mira el user
+/mnt/c/Users/mrtia/.cargo/bin/cargo.exe build --release -p vedit-app \
+  --target-dir target-windows
+# sale en E:\video-editor\target-windows\release\vedit.exe
+```
+
+🔑 **Una carpeta de build distinta por toolchain no es opcional.** Los dos comparten
+la carpeta del proyecto. Con un solo `target/` se pisan los artefactos y cada build
+rehace el trabajo del otro.
+
+🔴 **Usá el flag `--target-dir`, NUNCA la variable `CARGO_TARGET_DIR`.** Medido el
+2026-08-16: una variable de entorno de WSL **no cruza a un proceso de Windows** salvo
+que esté listada en `WSLENV`. El build salió con código 0 y dejó el exe en `target/`,
+justo la mezcla que la regla existe para evitar. **Salió verde y no hizo lo que decía.**
+
+🔴 **Son DOS BUILDS, y un verde en una no dice nada de la otra.** El agente mide en
+WSL porque el loop es rápido; el user mira en Windows porque ese es el binario que
+existe de verdad. La regla de los tres artefactos de `sprints/sprints.md` gana una
+fila: **el archivo exportado se comprueba en el build de Windows.**
+
+⛔ **Lo que todavía no se midió del lado Windows:** si hay `ffmpeg.exe` en el PATH,
+qué encoders NVENC expone, y si wgpu elige DX12 sin ayuda. Lo primero es
+`TASK-0102`.
