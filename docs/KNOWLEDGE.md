@@ -63,6 +63,58 @@ Queda por medir en Rust: **el stride del readback de `wgpu`**, que alinea las fi
 generador de bytes). El color de una fuente real, con su matriz y su rango declarados,
 lo mide `TASK-0202`.
 
+### 🔴 NVENC anda en WSL y NO anda en Windows, en la misma máquina
+
+**Medido el 2026-08-17**, con el ffmpeg que el user acaba de instalar.
+
+| | WSL | Windows |
+|---|---|---|
+| ffmpeg | **4.4.2** (2021) | **9.0-full_build** (2026) |
+| NVENC | **funciona** | **falla** |
+| x264 | funciona | **funciona** |
+
+El error exacto del lado Windows:
+
+```
+[h264_nvenc] Driver does not support the required nvenc API version.
+             Required: 13.1  Found: 13.0
+[h264_nvenc] The minimum required Nvidia driver for nvenc is 610.00 or newer
+```
+
+**Driver instalado: 596.49.** ffmpeg 9.0 pide 610 o más nuevo. El ffmpeg 4.4.2 de
+WSL usa una API de nvenc vieja y por eso sí abre el encoder.
+
+🔑 **Esta es la regla de los tres artefactos cobrándose de verdad.** Medí NVENC en
+WSL, salió verde, y estuve a punto de construir el export encima. **El export corre
+en Windows, donde ese verde no vale nada.**
+
+**Qué se hace hoy:** cae a x264, que es exactamente el caso para el que existe el
+respaldo de `D3`. Comprobado con el binario de Windows: 30 frames entraron, 30
+salieron, 1080x1920, `color_space=bt709`, `color_range=tv`.
+
+**Qué lo destrabaría:** actualizar el driver NVIDIA a 610 o más nuevo. Es del user,
+y no bloquea el sprint.
+
+⚠️ **Y queda una diferencia viva entre las dos mitades:** ffmpeg 4.4.2 contra 9.0 son
+cinco años de banderas. `-vsync` está obsoleto en 9.0 a favor de `-fps_mode`, entre
+otras. Los tests corren contra 4.4.2 y el producto contra 9.0. **Cualquier bandera
+nueva se prueba en los dos.**
+
+### Encoders del ffmpeg de Windows
+
+**Medido el 2026-08-17.** `C:\Program Files\WinGet\Links\ffmpeg.exe`, symlink
+estable que winget reapunta en cada upgrade.
+
+| qué | valor |
+|---|---|
+| versión | `9.0-full_build-www.gyan.dev` |
+| encoders nvenc listados | `av1_nvenc` · `h264_nvenc` · `hevc_nvenc` |
+| ¿abren? | **no**, ver la entrada de arriba |
+| hwaccels | `cuda` `vaapi` `dxva2` `qsv` `d3d11va` `opencl` `vulkan` `d3d12va` `amf` |
+
+📌 `av1_nvenc` aparece en la lista y **la 3070 Ti es Ampere, que no encodea AV1**.
+Una lista de encoders dice lo que el binario trae, no lo que el hardware puede.
+
 ## Medios de referencia
 
 Los archivos con los que se mide. Una medición sin el archivo que la produjo no se

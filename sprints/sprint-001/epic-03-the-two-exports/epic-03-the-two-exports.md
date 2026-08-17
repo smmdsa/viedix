@@ -65,7 +65,22 @@ Run `node tools/sprint.mjs list --epic EP-03`.
 
 ## Verdicts
 
-The user writes this section. The agent never writes here.
+The user speaks. The agent copies the words and never invents them.
+
+### 2026-08-17 · `TASK-0301` · the same frame on both canvases
+
+> "listo shots se ven bien"
+
+**Artifacts checked: `shots/canvas-16x9.png` and `shots/canvas-9x16.png`**, one
+frame of `media/video-2.mp4` composited to 1920x1080 and to 1080x1920 from the
+same document, with no edit in between.
+
+**The task closes on this.** The vertical canvas fills edge to edge with no bars
+and no shear, which is what the row padding would have broken.
+
+⚠️ **This verdict is about the composite and nothing else.** No file has been
+written yet. `TASK-0302` owns the encoder, and the export is a different artifact
+from a canvas.
 
 ## Out of scope
 
