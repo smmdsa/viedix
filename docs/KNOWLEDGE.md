@@ -370,6 +370,38 @@ hilo de la interfaz**, contra lo que decía la documentación del propio módulo
 proceso ffmpeg, y el primero de una máquina es arranque en frío: entre 1 y 2
 segundos. Ahora la decodifica un hilo propio y llega por un canal.
 
+### Con shift apretado, la rueda del mouse cambia de eje
+
+**Encontrado el 2026-08-17 por el user:** *"el movimiento panning en el time line no
+existe"*. Y tenía razón: nunca existió, aunque la barra de herramientas decía
+`shift+wheel pans` desde el primer día.
+
+La causa: con shift apretado, la ventana reporta el scroll en el **eje horizontal**
+(`raw_scroll_delta.x`). El código leía sólo el vertical, así que la rama del pan no
+corría jamás.
+
+**La cura:** leer los dos ejes, y agregar un gesto que ninguna plataforma pueda
+cambiar de eje — arrastrar con el botón del medio.
+
+🔴 **Lo grave no era la falta.** Una función que falta le cuesta al user un minuto.
+**Un control que el producto dice tener le cuesta la confianza en todas las demás
+etiquetas**, y ningún test de este repo puede atrapar una mentira escrita en un
+string. La regla que sale de acá: *lo que la interfaz nombra, la app lo contesta.*
+
+### El zoom contaba redibujados en vez de muescas
+
+**Reportado el mismo día:** *"hacer un pequeño scroll hace un zoom in/out muy
+pronunciado lo que genera que te pierdas"*.
+
+El zoom daba un paso **en cada redibujado** donde el delta no era cero, y una ventana
+reparte una sola muesca de rueda en varios redibujados. Una muesca daba entonces
+varios pasos del 20% cada uno.
+
+**La cura son dos cosas, no una:** acumular el movimiento y dar un paso al pasar un
+umbral (`WHEEL_NOTCH`), y ablandar el paso de un quinto a un octavo. El test
+`one_notch_spread_over_many_redraws_makes_one_step` **cuenta los pasos**, porque un
+test que sólo comprobara "el zoom cambió" habría pasado con el defecto puesto.
+
 ## Gotchas
 
 _Vacío. Acá van los que se cobren en el camino. Los que ya están escritos como

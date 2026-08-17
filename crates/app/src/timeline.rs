@@ -27,6 +27,15 @@ pub const DEFAULT_TICKS_PER_PIXEL: i64 = TICKS_PER_SECOND / 100;
 /// A label must not sit closer than this to the one before it.
 const MIN_LABEL_SPACING_PX: i64 = 90;
 
+/// How much wheel movement makes one zoom step.
+///
+/// 🔴 **The zoom counts NOTCHES, never redraws.** The first version took a step
+/// on every redraw where the scroll delta was not zero, and a window spreads one
+/// notch over several redraws. One flick of the wheel then swung the view far
+/// enough that the user lost the place they were looking at, which is exactly
+/// what they reported on 2026-08-17.
+pub const WHEEL_NOTCH: f32 = 40.0;
+
 /// The steps a ruler is allowed to use, in ticks.
 ///
 /// Every one divides the base exactly, so a label never lands between seconds.
@@ -45,11 +54,15 @@ const RULER_STEPS: [i64; 11] = [
 ];
 
 /// Where the user is looking, and where the playhead sits.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// It is not `Eq`: the unspent wheel is a float. Compare the parts you mean.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct TimelineView {
     ticks_per_pixel: i64,
     scroll: Ticks,
     playhead: Ticks,
+    /// Wheel movement that has not yet paid for a zoom step.
+    wheel: f32,
 }
 
 impl Default for TimelineView {
@@ -58,6 +71,7 @@ impl Default for TimelineView {
             ticks_per_pixel: DEFAULT_TICKS_PER_PIXEL,
             scroll: Ticks::ZERO,
             playhead: Ticks::ZERO,
+            wheel: 0.0,
         }
     }
 }
@@ -108,10 +122,12 @@ impl TimelineView {
         let anchor_tick = self.tick_at(anchor_x);
         let mut next = self.ticks_per_pixel;
         for _ in 0..steps.abs() {
+            // An eighth per step. A quarter, which this used to be, moves the
+            // view faster than a person can follow it.
             next = if steps > 0 {
-                (next * 4 / 5).max(MIN_TICKS_PER_PIXEL)
+                (next * 7 / 8).max(MIN_TICKS_PER_PIXEL)
             } else {
-                (next * 5 / 4).min(MAX_TICKS_PER_PIXEL)
+                (next * 8 / 7).min(MAX_TICKS_PER_PIXEL)
             };
             // Integer division can stall a small value. Push it by one tick.
             if next == self.ticks_per_pixel {
@@ -123,6 +139,23 @@ impl TimelineView {
         // Put the anchor back where the user was pointing.
         self.scroll = Ticks(anchor_tick.0 - anchor_x * self.ticks_per_pixel);
         self.clamp_scroll();
+    }
+
+    /// Feed raw wheel movement, and zoom by whole notches only.
+    ///
+    /// Returns how many steps it took, which is 0 or 1. **A window can deliver
+    /// one notch over several redraws, so the movement is added up and a step is
+    /// taken when it passes [`WHEEL_NOTCH`].** The rest is then forgotten, which
+    /// caps one gesture at one step and makes a runaway zoom impossible.
+    pub fn wheel_zoom(&mut self, delta: f32, anchor_x: i64) -> i32 {
+        self.wheel += delta;
+        if self.wheel.abs() < WHEEL_NOTCH {
+            return 0;
+        }
+        let direction = if self.wheel > 0.0 { 1 } else { -1 };
+        self.wheel = 0.0;
+        self.zoom(direction, anchor_x);
+        1
     }
 
     /// Set the zoom so a whole duration fits in a width, and go to the start.
@@ -310,6 +343,59 @@ mod tests {
         );
     }
 
+    /// 🔴 The fault the user found on 2026-08-17, as a test that counts.
+    ///
+    /// One notch spread over eight redraws must make ONE step. The old code made
+    /// one step per redraw, so it made eight, and the view ran away.
+    #[test]
+    fn one_notch_spread_over_many_redraws_makes_one_step() {
+        let mut view = TimelineView::default();
+        let before = view.ticks_per_pixel();
+
+        let mut steps = 0;
+        for _ in 0..8 {
+            steps += view.wheel_zoom(WHEEL_NOTCH / 8.0, 300);
+        }
+        assert_eq!(steps, 1, "one notch must not make more than one step");
+        assert_ne!(view.ticks_per_pixel(), before, "and it must make one");
+    }
+
+    #[test]
+    fn a_movement_under_one_notch_does_nothing_at_all() {
+        let mut view = TimelineView::default();
+        let before = view.ticks_per_pixel();
+        for _ in 0..3 {
+            assert_eq!(view.wheel_zoom(WHEEL_NOTCH / 8.0, 300), 0);
+        }
+        assert_eq!(view.ticks_per_pixel(), before, "a nudge must not zoom");
+    }
+
+    #[test]
+    fn a_notch_each_way_returns_to_about_where_it_started() {
+        let mut view = TimelineView::default();
+        let before = view.ticks_per_pixel();
+        assert_eq!(view.wheel_zoom(WHEEL_NOTCH, 300), 1);
+        assert_eq!(view.wheel_zoom(-WHEEL_NOTCH, 300), 1);
+        let drift = (view.ticks_per_pixel() - before).abs();
+        assert!(
+            drift * 100 / before < 5,
+            "in and out again moved the zoom by {drift} ticks per pixel"
+        );
+    }
+
+    /// One step must be small enough to follow with your eyes.
+    #[test]
+    fn one_step_changes_the_zoom_by_about_an_eighth() {
+        let mut view = TimelineView::default();
+        let before = view.ticks_per_pixel();
+        view.wheel_zoom(WHEEL_NOTCH, 300);
+        let change = (before - view.ticks_per_pixel()) * 100 / before;
+        assert!(
+            (5..=20).contains(&change),
+            "one notch changed the zoom by {change} percent"
+        );
+    }
+
     #[test]
     fn a_fit_shows_the_whole_project_and_starts_at_zero() {
         for (minutes, width) in [(2_i64, 1180_i64), (10, 800), (1, 1920)] {
@@ -370,8 +456,12 @@ mod tests {
         view.set_playhead(Ticks::from_secs(3));
         view.zoom(4, 100);
         view.pan(50);
-        // The whole view is three integers. If this grows a document field, the
-        // undo of a document change would fight the scroll position.
-        assert_eq!(size_of::<TimelineView>(), 3 * size_of::<i64>());
+        // The view holds three positions and one unspent wheel, and nothing that
+        // belongs to the project. If a document field ever lands here, undoing a
+        // document change would fight the scroll position.
+        assert!(
+            size_of::<TimelineView>() <= 4 * size_of::<i64>(),
+            "TimelineView grew. Check that what joined it is not document state"
+        );
     }
 }

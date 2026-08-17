@@ -119,6 +119,16 @@ fn write_png(path: &std::path::Path, image: &egui::ColorImage) -> std::io::Resul
         .map_err(std::io::Error::other)
 }
 
+/// What the timeline needs to know about the mouse and the keys this redraw.
+struct InputForTheTimeline {
+    wheel_x: f32,
+    wheel_y: f32,
+    shift: bool,
+    middle_down: bool,
+    primary_down: bool,
+    pointer_moved_by: egui::Vec2,
+}
+
 /// The whole application.
 struct Editor {
     document: Document,
@@ -433,7 +443,7 @@ impl eframe::App for Editor {
                 ui.separator();
                 ui.label(format!("undo depth {}", self.history.depth()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label("S cuts · ctrl+Z undo · wheel zooms · 6 / 7 / 0 matrix");
+                    ui.label("S cuts · ctrl+Z undo · wheel zooms · shift+wheel or middle drag pans · 6 / 7 / 0 matrix");
                     ui.separator();
                     let source = self.preview.source().map_or_else(
                         || "no source".to_owned(),
@@ -574,20 +584,47 @@ impl Editor {
     /// 🔑 **None of this sends a command.** The playhead is not part of the
     /// project, so an undo must never move it.
     fn handle_input(&mut self, ui: &egui::Ui, response: &egui::Response, lane_left: f32) {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        let shift = ui.input(|i| i.modifiers.shift);
-        if scroll != 0.0 && response.hovered() {
+        let input = ui.input(|i| InputForTheTimeline {
+            // 🔴 BOTH axes. Holding shift makes the window report the wheel on
+            // the HORIZONTAL axis, so a pan that reads only the vertical one can
+            // never run. That is why the pan did not exist until 2026-08-17,
+            // while the toolbar said it did.
+            wheel_x: i.raw_scroll_delta.x,
+            wheel_y: i.raw_scroll_delta.y,
+            shift: i.modifiers.shift,
+            middle_down: i.pointer.button_down(egui::PointerButton::Middle),
+            primary_down: i.pointer.primary_down(),
+            pointer_moved_by: i.pointer.delta(),
+        });
+
+        if response.hovered() {
             let anchor = response
                 .hover_pos()
                 .map_or(0, |p| (p.x - lane_left).max(0.0) as i64);
-            if shift {
-                self.view.pan(-(scroll as i64));
+
+            // Pan: the horizontal wheel, or the vertical one with shift held.
+            let sideways = if input.wheel_x == 0.0 && input.shift {
+                input.wheel_y
             } else {
-                self.view.zoom(if scroll > 0.0 { 1 } else { -1 }, anchor);
+                input.wheel_x
+            };
+            if sideways != 0.0 {
+                self.view.pan(-(sideways as i64));
+            } else if input.wheel_y != 0.0 {
+                self.view.wheel_zoom(input.wheel_y, anchor);
             }
         }
 
-        if let Some(pos) = response.interact_pointer_pos() {
+        // A drag with the middle button pans. No platform can take this one away
+        // by turning it into another axis.
+        if input.middle_down && input.pointer_moved_by.x != 0.0 {
+            self.view.pan(-(input.pointer_moved_by.x as i64));
+        }
+
+        // Only the primary button moves the playhead. A middle drag is a pan.
+        if input.primary_down
+            && let Some(pos) = response.interact_pointer_pos()
+        {
             let x = (pos.x - lane_left).max(0.0) as i64;
             self.view.set_playhead(self.view.tick_at(x));
         }

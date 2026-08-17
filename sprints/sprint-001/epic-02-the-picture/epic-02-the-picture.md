@@ -71,6 +71,31 @@ labels, the fit of a 2:02 project, and the playhead at 0:47.
 playhead and nobody turned the wheel. **A still picture cannot report that a zoom
 feels anchored to the cursor.**
 
+### 2026-08-17 · `TASK-0205` · the cut, with two faults found next to it
+
+> "funciona perfecto S undo/redo sin artefactos en los frames, el zoom funciona con
+> el detalle que en el timeline se ejecuta de forma muy acelerada, hacer un pequeño
+> scroll hace un zoom in/out muy pronunciado lo que genera que te pierdas , y en el
+> timeline no estoy seguro si ya trabajamos o si toca esa task ahora el movimiento
+> panning en el time line no existe"
+
+**Artifact checked: the Windows build, under the user's hand.**
+
+**`TASK-0205` closes on this.** The cut works, undo and redo work, and no frame
+shows an artefact at a cut. That is the whole of what this task promised.
+
+🔴 **Two faults reported next to it, and both are mine:**
+
+1. **The zoom moves far too fast.** One small scroll swings the view so hard that
+   the user loses their place.
+2. **Panning does not exist.** The user asks whether it was ever built. It was
+   not: `TASK-0203` asked for a zoom and never asked for a pan. **The toolbar
+   said `shift+wheel pans` anyway.** A product that advertises a control it does
+   not have is worse than one that stays silent, and no test catches that.
+
+Both go to `TASK-0209`. They do not reopen this task, and they are not new scope:
+the second one is a false claim already on screen.
+
 ### 2026-08-17 · `TASK-0204` · the scrub feels right, the number was wrong
 
 > "en general se ve bien, el cabezal responde con buena fluides los controles 0, 6
