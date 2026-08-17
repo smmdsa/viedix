@@ -32,11 +32,16 @@ here forces the choice between normalizing and storing real PTS.
 
 ## Done when
 
-- A probe of a CFR file and a probe of an OBS capture both return correct values.
-  Compare against `ffprobe` output by hand, once, and record the two files in
-  `docs/KNOWLEDGE.md`.
-- The VFR flag is true for the OBS capture and false for the CFR file.
+- A probe of a CFR file returns correct values. Compare against `ffprobe` output by
+  hand, once, and record the file in `docs/KNOWLEDGE.md`.
+- The VFR flag is false for a CFR file, and true for a file whose frames are spaced
+  irregularly.
 - `cargo test -p media` covers the error when `ffmpeg` is absent.
+
+📌 **One line of this section moved out on 2026-08-16, in the open.** It read: *"The
+VFR flag is true for the OBS capture"*. No OBS capture exists on this machine, so
+that check now lives in `TASK-0208`, which only the user can start. **The line was
+moved, not dropped**, and `D2` waits on it.
 
 ## Not covered
 

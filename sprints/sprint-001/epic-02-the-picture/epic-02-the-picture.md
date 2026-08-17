@@ -67,10 +67,20 @@ The user speaks. The agent copies the words and never invents them.
 **What this verdict covers:** the render. The lanes, the clips, the ruler, the
 labels, the fit of a 2:02 project, and the playhead at 0:47.
 
-⛔ **What it does NOT cover, and the task stays open for it:** the user had no
-`.exe` to run, so nobody dragged the playhead and nobody turned the wheel. The
-`Done when` of `TASK-0203` asks for both. **A still picture cannot report that a
-zoom feels anchored to the cursor.**
+⛔ **What it does NOT cover:** the user had no `.exe` to run, so nobody dragged the
+playhead and nobody turned the wheel. **A still picture cannot report that a zoom
+feels anchored to the cursor.**
+
+### 2026-08-16 · `TASK-0203` · the Windows build, running
+
+> "exe funciona sin problema, continua"
+
+**The task closes on this.** The user ran the Windows build and reported no fault.
+
+⚠️ **This is a GENERAL verdict, and nobody interrogated it.** The user did not name
+the drag, the wheel, or the anchor of the zoom, and the agent must not read those
+into the words. If the zoom turns out to fight the cursor, this verdict did not miss
+it: **it never asked.**
 
 ## Out of scope
 

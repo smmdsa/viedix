@@ -70,8 +70,43 @@ puede repetir.
 
 | archivo | qué prueba | dónde vive |
 |---|---|---|
-| _(pendiente)_ | CFR limpio | `TASK-0201` lo nombra |
-| _(pendiente)_ | captura de OBS, VFR | `TASK-0201` lo nombra |
+| `cfr-29-97.mp4` | CFR 29.97 limpio, 320x180 | lo fabrica el test, en el temp |
+| `vfr.mp4` | VFR **sintético**, header mentiroso | lo fabrica el test, en el temp |
+| `with-audio.mp4` | video 25 fps + audio 48 kHz | lo fabrica el test, en el temp |
+| `long.mp4` | 120 s, para medir que el probe no camina el archivo entero | lo fabrica el test |
+| **`/mnt/e/snake-outbreak/mkt/test.mp4`** | **archivo REAL, vertical 368x666** | ya estaba en el disco |
+| _(falta)_ | **captura real de celular u OBS, VFR de verdad** | `TASK-0208`, es tuya |
+
+Los tests fabrican sus propios archivos con ffmpeg y no se commitea ninguno.
+
+### El archivo real vertical: el header no coincide y ES CFR igual
+
+**Medido el 2026-08-16 con `cargo run -p vedit-media --example probe`.**
+
+| campo | valor |
+|---|---|
+| tamaño | **368x666** — vertical, del lado 9:16 |
+| duración | 803.727 ticks = 0:08.83727 |
+| `r_frame_rate` declarado | **30/1** |
+| `avg_frame_rate` | **2680000/89303 ≈ 30,0102** |
+| hueco mediano entre frames | **3000 ticks exactos = 30,00 fps** |
+| peor desviación | **0 ticks**, sobre 267 huecos |
+| color | **sin declarar**: ni `color_space` ni `color_range` |
+
+🔑 **La heurística ingenua habría marcado este archivo como VFR, y está mal.** El
+método obvio es comparar `r_frame_rate` contra `avg_frame_rate`: acá difieren, y el
+archivo es CFR perfecto. La diferencia sale de cómo el contenedor redondea la
+duración total, no de los frames. **Por eso el probe mide los timestamps de los
+paquetes y no lee el header.** Es exactamente lo que `TASK-0201` pedía y ahora hay un
+archivo real que lo demuestra.
+
+⚠️ **Y aparece un segundo hallazgo que se cobra más adelante:** este archivo real **no
+declara ni matriz ni rango de color**. `TASK-0202` y `TASK-0302` tienen que decidir
+qué asumir cuando no hay etiqueta, y esa decisión es el origen clásico del "se ve
+lavado". No la puede contestar un test.
+
+⛔ **Lo que sigue sin medirse:** ningún archivo con VFR **real**. La bandera se probó
+en verdadero sólo contra un sintético. `D2` no se decide hasta que haya uno.
 
 ## Números medidos
 

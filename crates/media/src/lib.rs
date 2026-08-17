@@ -10,5 +10,11 @@
 //! - **Seek.** A decoder cannot jump to any frame. It decodes from the previous
 //!   GOP keyframe. Without a cache, the scrub is unusable.
 //!
-//! The crate is empty today. `TASK-0201` adds the probe, and it waits on
-//! decision `D1`.
+//! Decision `D1` picked our own engine: `wgpu` composites and the ffmpeg command
+//! line decodes. This crate is the side that talks to ffmpeg.
+//!
+//! `TASK-0202` adds the decode. The probe is here today.
+
+pub mod probe;
+
+pub use probe::{MediaInfo, ProbeError, VfrReport, probe};
