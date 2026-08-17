@@ -37,8 +37,13 @@ pub struct Preview {
     shown_index: Option<i64>,
     /// The colour bar reference.
     bars_texture: Option<egui::TextureHandle>,
-    /// The bars, kept until they are decoded once.
-    bars: Option<MediaInfo>,
+    /// The bars on their way from a thread of their own.
+    ///
+    /// 🔴 **They used to be decoded right here, on the UI thread.** That is one
+    /// ffmpeg process, and the first one on a machine is a cold start: it was the
+    /// real stall behind the alarm of 2026-08-16. The module says the UI thread
+    /// never decodes, so it must never decode.
+    bars_arriving: Option<std::sync::mpsc::Receiver<vedit_media::Frame>>,
     /// A matrix the user forced, to see the difference with their own eyes.
     forced: Option<ColourMatrix>,
     /// How the colour of the picture on screen was read.
@@ -52,13 +57,31 @@ impl Preview {
             let colour = vedit_media::interpret_colour(&info);
             FrameCache::new(info, colour, DEFAULT_BYTE_CAP)
         });
+        let bars_arriving = bars.map(|info| {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("vedit-colour-bars".to_owned())
+                .spawn(move || {
+                    let colour = ColourInterpretation {
+                        matrix: ColourMatrix::Bt709,
+                        range: vedit_media::ColourRange::Limited,
+                        declared: true,
+                    };
+                    if let Ok(frame) = decode_frame_as(&info, Ticks::ZERO, colour) {
+                        let _ = sender.send(frame);
+                    }
+                })
+                .ok();
+            receiver
+        });
+
         Self {
             source,
             cache,
             texture: None,
             shown_index: None,
             bars_texture: None,
-            bars,
+            bars_arriving,
             forced: None,
             colour: None,
         }
@@ -132,22 +155,26 @@ impl Preview {
         }
     }
 
+    /// Take the bars if their thread finished. This never waits.
     fn load_bars(&mut self, ctx: &egui::Context) {
-        let Some(bars) = self.bars.clone() else {
+        let Some(receiver) = self.bars_arriving.as_ref() else {
             return;
         };
-        let colour = ColourInterpretation {
-            matrix: ColourMatrix::Bt709,
-            range: vedit_media::ColourRange::Limited,
-            declared: true,
-        };
-        if let Ok(frame) = decode_frame_as(&bars, Ticks::ZERO, colour) {
-            let image = egui::ColorImage::from_rgba_unmultiplied(
-                [frame.width as usize, frame.height as usize],
-                &frame.rgba,
-            );
-            self.bars_texture =
-                Some(ctx.load_texture("colour-bars", image, egui::TextureOptions::LINEAR));
+        match receiver.try_recv() {
+            Ok(frame) => {
+                let image = egui::ColorImage::from_rgba_unmultiplied(
+                    [frame.width as usize, frame.height as usize],
+                    &frame.rgba,
+                );
+                self.bars_texture =
+                    Some(ctx.load_texture("colour-bars", image, egui::TextureOptions::LINEAR));
+                self.bars_arriving = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            // The thread gave up. Stop asking; the panel works without bars.
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.bars_arriving = None,
         }
     }
 

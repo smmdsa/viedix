@@ -126,11 +126,16 @@ struct Editor {
     fitted: bool,
     /// The picture panel.
     preview: Preview,
-    /// The longest redraw seen since the window opened.
+    /// The longest piece of WORK this window did in one redraw.
     ///
-    /// 🔴 This is the number that says whether the scrub is usable. A decode
-    /// costs about 105 ms and a redraw has 16. If this climbs past 33, the UI
-    /// thread is doing work that belongs on the worker.
+    /// 🔴 **It measures the time inside `update`, and nothing else.**
+    ///
+    /// The first version of this measured `unstable_dt`, the gap between two
+    /// redraws. That number reported over 2000 ms on 2026-08-16 and the window
+    /// was not stalling at all: `eframe` runs reactively, so it SLEEPS between
+    /// events, and the sleep sits inside the gap. The egui source says so where
+    /// `unstable_dt` is declared. **A metric that counts rest as work makes a
+    /// healthy window look broken, and it cost the user a false alarm.**
     worst_frame_ms: f32,
     /// Redraws seen. The first few are startup and do not count.
     redraws: u32,
@@ -174,15 +179,18 @@ impl Editor {
         }
     }
 
-    /// Keep the longest redraw seen, so the scrub can be judged by a number.
-    fn watch_the_frame_time(&mut self, ctx: &egui::Context) {
+    /// Keep the longest piece of work, so the scrub can be judged by a number.
+    ///
+    /// `started` is taken at the top of `update`, so this covers exactly what
+    /// this window did and none of the time it spent waiting.
+    fn watch_the_frame_time(&mut self, started: std::time::Instant) {
         self.redraws += 1;
         // The first redraws build fonts, textures and the window itself.
-        if self.redraws < 20 {
+        if self.redraws < 5 {
             return;
         }
-        let seconds = ctx.input(|i| i.unstable_dt);
-        self.worst_frame_ms = self.worst_frame_ms.max(seconds * 1000.0);
+        let worked = started.elapsed().as_secs_f32() * 1000.0;
+        self.worst_frame_ms = self.worst_frame_ms.max(worked);
     }
 
     /// Ask for a frame, save it, and close.
@@ -352,6 +360,7 @@ fn demo_project(sources: &[std::path::PathBuf]) -> (Document, String) {
 
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let started = std::time::Instant::now();
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.strong(format!("playhead {}", label_of(self.view.playhead())));
@@ -415,7 +424,10 @@ impl eframe::App for Editor {
                     } else {
                         egui::Color32::from_rgb(120, 190, 130)
                     };
-                    ui.colored_label(tint, format!("worst redraw {:.1} ms", self.worst_frame_ms));
+                    ui.colored_label(
+                        tint,
+                        format!("worst WORK in one redraw {:.1} ms", self.worst_frame_ms),
+                    );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(match self.preview.source() {
@@ -445,11 +457,11 @@ impl eframe::App for Editor {
             }
         });
         self.preview.refresh(ctx, self.view.playhead());
-        self.watch_the_frame_time(ctx);
 
         egui::CentralPanel::default().show(ctx, |ui| self.preview.draw(ui));
 
         self.run_the_screenshot(ctx);
+        self.watch_the_frame_time(started);
     }
 }
 

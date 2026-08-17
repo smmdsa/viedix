@@ -71,6 +71,31 @@ labels, the fit of a 2:02 project, and the playhead at 0:47.
 playhead and nobody turned the wheel. **A still picture cannot report that a zoom
 feels anchored to the cursor.**
 
+### 2026-08-17 · `TASK-0204` · the scrub feels right, the number was wrong
+
+> "en general se ve bien, el cabezal responde con buena fluides los controles 0, 6
+> y 7 para el color funcionan, el peor redibujado esta por arriba de los 2000ms, en
+> un segundo try el peor fue entorno a los 1700ms"
+
+**Artifact checked: the Windows build, under the user's hand.** Two runs.
+
+**The feel passes.** The playhead answers, and the colour keys work.
+
+🔴 **The 2000 ms did not come from a stall. It came from a bad instrument.** The
+window measured `unstable_dt`, the gap between two redraws, and `eframe` runs
+reactively: it SLEEPS between events, and the sleep sat inside the gap. The egui
+source says so where the field is declared. **The window was resting and the number
+called it work.**
+
+The metric now times the inside of `update` and nothing else. It reads 1.6 ms at
+rest. One real stall was found and removed on the way: the colour bars were decoded
+on the UI thread, which is one ffmpeg process, and the first one on a machine is a
+cold start.
+
+⚠️ **The task stays open for one number.** Its `Done when` asks for the worst frame
+time during a scrub, recorded in `docs/KNOWLEDGE.md`. The number the user gave
+measured the wrong thing, so it cannot be that record.
+
 ### 2026-08-16 · `TASK-0202` · the colour matrix of an untagged file
 
 > "709 es el correcto"

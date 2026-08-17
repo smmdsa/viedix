@@ -322,6 +322,36 @@ para tests, que no abren ventana.
 ⛔ **No está diagnosticado a fondo.** No sé si se recupera solo, ni si es el
 compositor o el driver. Si vuelve a pasar y molesta, hay que medirlo de verdad.
 
+### 🔴 `unstable_dt` de egui NO mide un tirón: incluye el tiempo dormido
+
+**Medido el 2026-08-17, y lo encontró el user, no un test.** La barra de estado
+reportaba *"peor redibujado 2000 ms"* mientras la ventana respondía perfecta.
+
+La causa está en el código de egui, donde se declara el campo:
+
+> `unstable_dt`: *"Time since last frame... This can be very unstable in reactive
+> mode (when we don't paint each frame)"* · *"This can lead to large gaps of time
+> (sleep)"*
+
+`eframe` corre en **modo reactivo**: entre eventos la ventana **duerme**. Ese sueño
+cae adentro del hueco entre frames. **El instrumento contaba el descanso como
+trabajo, y hacía ver rota una ventana sana.**
+
+**La cura:** tomar `Instant::now()` arriba de `update` y medir lo transcurrido al
+final. Eso cubre exactamente lo que hizo esta ventana y nada del tiempo que esperó.
+Con el arreglo marca **1,6 ms** en reposo.
+
+📌 **Lo caro no fue el defecto: fue que el número tenía autoridad.** Estaba en
+pantalla, en verde y rojo, con un umbral. Un número inventado que se muestra con
+formato de medición cuesta más que no mostrar nada.
+
+### El único tirón real que había: la barra de color
+
+Encontrado buscando el falso 2000 ms. `Preview` decodificaba la barra SMPTE **en el
+hilo de la interfaz**, contra lo que decía la documentación del propio módulo. Es un
+proceso ffmpeg, y el primero de una máquina es arranque en frío: entre 1 y 2
+segundos. Ahora la decodifica un hilo propio y llega por un canal.
+
 ## Gotchas
 
 _Vacío. Acá van los que se cobren en el camino. Los que ya están escritos como
