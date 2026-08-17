@@ -19,22 +19,45 @@
 //! knows. The bars are the one file on this machine that declares its own colour,
 //! so they are the only fixed point to judge the rest against.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+
 use eframe::egui;
-use vedit_core::Ticks;
+use vedit_core::{Clip, Document, Ticks, TrackKind};
 use vedit_media::{
     ColourInterpretation, ColourMatrix, DEFAULT_BYTE_CAP, FrameCache, MediaInfo, decode_frame_as,
 };
 
-/// One picture on screen, and the cache behind it.
+/// Which clip the playhead sits on, and where inside its source that lands.
+///
+/// 🔑 **The timeline decides what the preview shows, not the other way round.**
+/// A preview bolted to one file looks right until the playhead crosses a cut, and
+/// then it quietly shows the wrong footage.
+#[must_use]
+pub fn clip_under(document: &Document, at: Ticks) -> Option<(&Clip, Ticks)> {
+    document
+        .tracks()
+        .iter()
+        .filter(|track| track.kind() == TrackKind::Video)
+        .flat_map(|track| track.clips())
+        .find(|clip| clip.covers(at))
+        // The mapping lives in `core`, next to the command that splits a clip.
+        // Two copies of it would disagree on the day one of them changed.
+        .and_then(|clip| clip.source_position(at).map(|inside| (clip, inside)))
+}
+
+/// One picture on screen, and the caches behind it.
 pub struct Preview {
-    /// The file the picture comes from.
-    source: Option<MediaInfo>,
-    /// Frames in memory, and the worker that fills them.
-    cache: Option<FrameCache>,
+    /// Every source the project uses, by path.
+    sources: HashMap<PathBuf, MediaInfo>,
+    /// One cache and one worker per source.
+    caches: HashMap<PathBuf, FrameCache>,
+    /// The source the playhead sits on right now.
+    current: Option<PathBuf>,
     /// The texture of the last frame that arrived.
     texture: Option<egui::TextureHandle>,
-    /// Which frame number the texture holds.
-    shown_index: Option<i64>,
+    /// Which source and frame number the texture holds.
+    shown: Option<(PathBuf, i64)>,
     /// The colour bar reference.
     bars_texture: Option<egui::TextureHandle>,
     /// The bars on their way from a thread of their own.
@@ -51,12 +74,19 @@ pub struct Preview {
 }
 
 impl Preview {
-    /// Build a panel over a source, and over a bar reference.
-    pub fn new(source: Option<MediaInfo>, bars: Option<MediaInfo>) -> Self {
-        let cache = source.clone().map(|info| {
+    /// Build a panel over every source of the project, and a bar reference.
+    pub fn new(sources: Vec<MediaInfo>, bars: Option<MediaInfo>) -> Self {
+        let mut by_path = HashMap::new();
+        let mut caches = HashMap::new();
+        for info in sources {
             let colour = vedit_media::interpret_colour(&info);
-            FrameCache::new(info, colour, DEFAULT_BYTE_CAP)
-        });
+            caches.insert(
+                info.path.clone(),
+                FrameCache::new(info.clone(), colour, DEFAULT_BYTE_CAP),
+            );
+            by_path.insert(info.path.clone(), info);
+        }
+
         let bars_arriving = bars.map(|info| {
             let (sender, receiver) = std::sync::mpsc::channel();
             std::thread::Builder::new()
@@ -76,10 +106,11 @@ impl Preview {
         });
 
         Self {
-            source,
-            cache,
+            sources: by_path,
+            caches,
+            current: None,
             texture: None,
-            shown_index: None,
+            shown: None,
             bars_texture: None,
             bars_arriving,
             forced: None,
@@ -87,9 +118,18 @@ impl Preview {
         }
     }
 
-    /// The file the picture comes from.
-    pub const fn source(&self) -> Option<&MediaInfo> {
-        self.source.as_ref()
+    /// The file the picture on screen comes from.
+    #[must_use]
+    pub fn source(&self) -> Option<&MediaInfo> {
+        self.current
+            .as_ref()
+            .and_then(|path| self.sources.get(path))
+    }
+
+    /// How many sources the project reads.
+    #[must_use]
+    pub fn source_count(&self) -> usize {
+        self.sources.len()
     }
 
     /// Which matrix the user forced, when they forced one.
@@ -107,9 +147,16 @@ impl Preview {
         self.texture.is_some()
     }
 
-    /// The cache, for the panel that reports its size.
-    pub const fn cache(&self) -> Option<&FrameCache> {
-        self.cache.as_ref()
+    /// The cache of the source on screen, for the panel that reports its size.
+    #[must_use]
+    pub fn cache(&self) -> Option<&FrameCache> {
+        self.current.as_ref().and_then(|path| self.caches.get(path))
+    }
+
+    /// What every cache holds together.
+    #[must_use]
+    pub fn total_bytes(&self) -> usize {
+        self.caches.values().map(FrameCache::bytes).sum()
     }
 
     /// Force a matrix, or go back to what the file says.
@@ -117,38 +164,51 @@ impl Preview {
     /// Every frame in memory was read the other way, so the cache empties.
     pub fn force(&mut self, matrix: Option<ColourMatrix>) {
         self.forced = matrix;
-        let (Some(info), Some(cache)) = (self.source.as_ref(), self.cache.as_mut()) else {
-            return;
-        };
-        cache.set_colour(colour_for(info, matrix));
-        self.shown_index = None;
+        for (path, cache) in &mut self.caches {
+            if let Some(info) = self.sources.get(path) {
+                cache.set_colour(colour_for(info, matrix));
+            }
+        }
+        self.shown = None;
     }
 
-    /// Take whatever the worker finished, and put it on screen.
+    /// Take whatever a worker finished, and put it on screen.
     ///
-    /// 🔴 **Nothing here waits.** It reads the cache, and the cache answers from
+    /// 🔴 **Nothing here waits.** It reads a cache, and the cache answers from
     /// memory or answers nothing.
-    pub fn refresh(&mut self, ctx: &egui::Context, at: Ticks) {
+    pub fn refresh(&mut self, ctx: &egui::Context, document: &Document, at: Ticks) {
         if self.bars_texture.is_none() {
             self.load_bars(ctx);
         }
-        let Some(cache) = self.cache.as_mut() else {
+        // Every worker gets its results collected, not only the one on screen.
+        for cache in self.caches.values_mut() {
+            cache.poll();
+        }
+
+        let Some((clip, source_at)) = clip_under(document, at) else {
+            // A gap in the timeline. Keep the last picture and say nothing new.
             return;
         };
-        cache.poll();
+        let Some(path) = clip.path().map(std::path::Path::to_path_buf) else {
+            return;
+        };
+        self.current = Some(path.clone());
 
-        let index = cache.index_of(at);
-        if self.shown_index == Some(index) {
+        let Some(cache) = self.caches.get_mut(&path) else {
+            return;
+        };
+        let index = cache.index_of(source_at);
+        if self.shown.as_ref() == Some(&(path.clone(), index)) {
             return;
         }
-        if let Some(frame) = cache.frame_at(at) {
+        if let Some(frame) = cache.frame_at(source_at) {
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [frame.width as usize, frame.height as usize],
                 &frame.rgba,
             );
             self.colour = Some(frame.colour);
             self.texture = Some(ctx.load_texture("preview", image, egui::TextureOptions::LINEAR));
-            self.shown_index = Some(index);
+            self.shown = Some((path, index));
         } else {
             // The frame is on its way. Keep the last good picture, and come back.
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -184,7 +244,7 @@ impl Preview {
         ui.painter()
             .rect_filled(area, 4, egui::Color32::from_gray(16));
 
-        if let Some(message) = self.cache.as_ref().and_then(FrameCache::error) {
+        if let Some(message) = self.cache().and_then(FrameCache::error) {
             ui.painter().text(
                 area.center(),
                 egui::Align2::CENTER_CENTER,
@@ -198,9 +258,10 @@ impl Preview {
             ui.painter().text(
                 area.center(),
                 egui::Align2::CENTER_CENTER,
-                match self.source {
-                    Some(_) => "decoding the first frame…",
-                    None => "no source. Put a video in media/ and start again",
+                if self.sources.is_empty() {
+                    "no source. Put a video in media/ and start again"
+                } else {
+                    "decoding the first frame…"
                 },
                 egui::FontId::proportional(15.0),
                 egui::Color32::from_gray(80),

@@ -4,9 +4,12 @@
 //! the document.** `vedit-core` has one public mutator and a test that keeps it
 //! that way.
 //!
-//! Today the window draws the timeline, the ruler, and the playhead. There is no
-//! picture yet: `TASK-0202` decodes the first frame, and `TASK-0204` connects the
-//! playhead to it.
+//! The window draws the timeline, the ruler, the playhead, and the frame under
+//! the playhead. `S` cuts the clip there, and `ctrl+Z` puts it back.
+//!
+//! Three keys exist for one question that no test can answer: `6` and `7` force
+//! a colour matrix and `0` returns to what the file declares. Most real files
+//! declare nothing, so somebody has to look.
 
 mod preview;
 mod timeline;
@@ -37,6 +40,7 @@ fn main() -> eframe::Result<()> {
     let mut shot = None;
     let mut playhead = Ticks::ZERO;
     let mut matrix = None;
+    let mut cut_on_start = false;
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -47,6 +51,9 @@ fn main() -> eframe::Result<()> {
                     std::process::exit(2);
                 }
             },
+            // Cut once at the playhead before the shutter, so a capture can show
+            // the timeline on each side of a cut.
+            "--cut" => cut_on_start = true,
             "--matrix" => match args.next().as_deref() {
                 Some("601") => matrix = Some(ColourMatrix::Bt601),
                 Some("709") => matrix = Some(ColourMatrix::Bt709),
@@ -64,7 +71,7 @@ fn main() -> eframe::Result<()> {
             },
             other => {
                 eprintln!(
-                    "unknown argument {other}. Use --screenshot <path>, --playhead <s> or --matrix <601|709>"
+                    "unknown argument {other}. Use --screenshot <path>, --playhead <s>, --matrix <601|709> or --cut"
                 );
                 std::process::exit(2);
             }
@@ -95,7 +102,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(Editor::new(shot, playhead, matrix)))
+            Ok(Box::new(Editor::new(shot, playhead, matrix, cut_on_start)))
         }),
     )
 }
@@ -148,19 +155,24 @@ impl Editor {
         shot: Option<std::path::PathBuf>,
         playhead: Ticks,
         matrix: Option<ColourMatrix>,
+        cut_on_start: bool,
     ) -> Self {
-        let sources = media_sources();
-        let first_source = sources.first().and_then(|p| match vedit_media::probe(p) {
-            Ok(info) => Some(info),
-            Err(error) => {
-                eprintln!("cannot read {}: {error}", p.display());
-                None
-            }
-        });
-        let (document, status) = demo_project(&sources);
+        // Probe once, here. Every later reader takes the answer from this list,
+        // so no probe ever runs on the UI thread.
+        let probed: Vec<vedit_media::MediaInfo> = media_sources()
+            .iter()
+            .filter_map(|path| match vedit_media::probe(path) {
+                Ok(info) => Some(info),
+                Err(error) => {
+                    eprintln!("cannot read {}: {error}", path.display());
+                    None
+                }
+            })
+            .collect();
+        let (document, status) = demo_project(&probed);
         let mut view = TimelineView::default();
         view.set_playhead(playhead);
-        Self {
+        let mut editor = Self {
             document,
             history: UndoStack::new(),
             view,
@@ -172,10 +184,65 @@ impl Editor {
             redraws: 0,
             asked_for_the_shot: false,
             preview: {
-                let mut preview = Preview::new(first_source, colour_bars());
+                let mut preview = Preview::new(probed, colour_bars());
                 preview.force(matrix);
                 preview
             },
+        };
+        if cut_on_start {
+            editor.cut_at_the_playhead();
+        }
+        editor
+    }
+
+    /// Cut the clip under the playhead in two.
+    ///
+    /// 🔴 **The UI adds no logic here.** It finds the clip, sends one command,
+    /// and keeps the answer for undo. Where the cut lands and what the two halves
+    /// read is decided in `vedit-core`, by the one method that may change a
+    /// document.
+    ///
+    /// The playhead does not move. It is view state, and a cut is not a reason to
+    /// lose your place.
+    fn cut_at_the_playhead(&mut self) {
+        let at = self.view.playhead();
+        let Some((clip, _)) = preview::clip_under(&self.document, at) else {
+            self.status = format!("nothing to cut at {}", label_of(at));
+            return;
+        };
+        let id = clip.id();
+        match self.document.apply(Cmd::SplitClip { clip: id, at }) {
+            Ok(undo) => {
+                self.history.push(undo);
+                self.status = format!(
+                    "cut at {} · {} clips",
+                    label_of(at),
+                    self.document.clip_count()
+                );
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// Undo one step, through the same `apply` as everything else.
+    fn step_back(&mut self) {
+        match self.history.undo(&mut self.document) {
+            Ok(true) => {
+                self.status = format!("undo · {} clips", self.document.clip_count());
+            }
+            Ok(false) => self.status = "nothing to undo".to_owned(),
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// Redo one step.
+    fn step_forward(&mut self) {
+        match self.history.redo(&mut self.document) {
+            Ok(true) => {
+                self.status = format!("redo · {} clips", self.document.clip_count());
+            }
+            Ok(false) => self.status = "nothing to redo".to_owned(),
+            Err(error) => self.status = error.to_string(),
         }
     }
 
@@ -287,7 +354,7 @@ fn colour_bars() -> Option<vedit_media::MediaInfo> {
 ///
 /// It uses the real files in `media` when there are any. **A timeline of made up
 /// names cannot show a picture**, and the picture is the point of this task.
-fn demo_project(sources: &[std::path::PathBuf]) -> (Document, String) {
+fn demo_project(sources: &[vedit_media::MediaInfo]) -> (Document, String) {
     let mut doc = Document::new(Rational::FPS_30);
     let report = |result: Result<_, vedit_core::EditError>| {
         if let Err(error) = result {
@@ -324,22 +391,15 @@ fn demo_project(sources: &[std::path::PathBuf]) -> (Document, String) {
     }
 
     let mut at = Ticks::ZERO;
-    for path in sources.iter().take(6) {
-        let length = match vedit_media::probe(path) {
-            Ok(info) => info.duration,
-            Err(error) => {
-                eprintln!("skipping {}: {error}", path.display());
-                continue;
-            }
-        };
+    for info in sources.iter().take(6) {
         report(doc.apply(Cmd::AddClip {
             track: video,
-            source: path.clone(),
+            source: info.path.clone(),
             at,
             source_in: Ticks::ZERO,
-            source_out: length,
+            source_out: info.duration,
         }));
-        at += length;
+        at += info.duration;
     }
 
     report(doc.apply(Cmd::AddText {
@@ -373,7 +433,7 @@ impl eframe::App for Editor {
                 ui.separator();
                 ui.label(format!("undo depth {}", self.history.depth()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label("wheel zooms · shift+wheel pans · 6 / 7 / 0 set the matrix");
+                    ui.label("S cuts · ctrl+Z undo · wheel zooms · 6 / 7 / 0 matrix");
                     ui.separator();
                     let source = self.preview.source().map_or_else(
                         || "no source".to_owned(),
@@ -409,13 +469,11 @@ impl eframe::App for Editor {
                 if let Some(cache) = self.preview.cache() {
                     ui.separator();
                     ui.label(format!(
-                        "cache {} frames · {} / {} MB · {} runs · {} hits · {} misses",
+                        "cache {} frames · {} MB over {} source(s) · {} runs",
                         cache.len(),
-                        cache.bytes() / (1024 * 1024),
-                        cache.byte_cap() / (1024 * 1024),
+                        self.preview.total_bytes() / (1024 * 1024),
+                        self.preview.source_count(),
                         cache.stats().runs,
-                        cache.stats().hits,
-                        cache.stats().misses,
                     ));
                     ui.separator();
                     // 🔴 The number that says whether the scrub is usable.
@@ -447,7 +505,7 @@ impl eframe::App for Editor {
         // 6 and 7 force a colour matrix, 0 goes back to what the file says.
         // A user who can flip between them sees in one second what a paragraph
         // of documentation cannot explain.
-        ctx.input(|i| {
+        let (cut, undo, redo) = ctx.input(|i| {
             if i.key_pressed(egui::Key::Num6) {
                 self.preview.force(Some(ColourMatrix::Bt601));
             } else if i.key_pressed(egui::Key::Num7) {
@@ -455,8 +513,27 @@ impl eframe::App for Editor {
             } else if i.key_pressed(egui::Key::Num0) {
                 self.preview.force(None);
             }
+            let control = i.modifiers.command;
+            (
+                // `S` is the blade in every editor the user has met.
+                i.key_pressed(egui::Key::S) || (control && i.key_pressed(egui::Key::K)),
+                control && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                control
+                    && (i.key_pressed(egui::Key::Y)
+                        || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
+            )
         });
-        self.preview.refresh(ctx, self.view.playhead());
+        if cut {
+            self.cut_at_the_playhead();
+        }
+        if undo {
+            self.step_back();
+        }
+        if redo {
+            self.step_forward();
+        }
+        self.preview
+            .refresh(ctx, &self.document, self.view.playhead());
 
         egui::CentralPanel::default().show(ctx, |ui| self.preview.draw(ui));
 

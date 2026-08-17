@@ -374,6 +374,33 @@ impl Clip {
         self.start + self.duration()
     }
 
+    /// Whether this clip covers a position on the timeline.
+    #[must_use]
+    pub fn covers(&self, at: Ticks) -> bool {
+        self.start <= at && at < self.end()
+    }
+
+    /// Where a timeline position lands inside the source file.
+    ///
+    /// 🔑 **A cut must not move this.** Splitting a clip at `t` makes two clips,
+    /// and the tick `t` now belongs to the right half instead of the left one.
+    /// The frame it points at inside the file must be the very same frame, or the
+    /// picture jumps at every cut the user makes.
+    /// `a_split_never_moves_the_frame_under_any_tick` measures that.
+    ///
+    /// Returns `None` when the clip does not cover the position, or when it draws
+    /// text instead of reading a file.
+    #[must_use]
+    pub fn source_position(&self, at: Ticks) -> Option<Ticks> {
+        if !self.covers(at) {
+            return None;
+        }
+        match self.source {
+            ClipSource::Media { source_in, .. } => Some(source_in + (at - self.start)),
+            ClipSource::Text { .. } => None,
+        }
+    }
+
     /// What the clip does with the space it does not fill.
     #[must_use]
     pub const fn fit(&self) -> FitMode {

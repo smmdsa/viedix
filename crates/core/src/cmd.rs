@@ -876,6 +876,49 @@ mod tests {
         assert_eq!(doc.clip(first).expect("the clip is back").1, &before);
     }
 
+    /// 🔴 The `Done when` of TASK-0205, as a property instead of a glance.
+    ///
+    /// A cut hands the tick at the cut point from the left half to the right one.
+    /// If the two halves disagree about where that tick sits inside the file, the
+    /// picture jumps every time the user cuts.
+    #[test]
+    fn a_split_never_moves_the_frame_under_any_tick() {
+        for cut_second in 1..8_i64 {
+            let mut doc = a_project();
+            let first = clip_ids(&doc)[0];
+            let at = Ticks::from_secs(cut_second);
+
+            // Where every tick of the clip pointed BEFORE the cut.
+            let before: Vec<(Ticks, Option<Ticks>)> = (0..8)
+                .map(|second| {
+                    let t = Ticks::from_secs(second);
+                    (t, doc.clip(first).and_then(|(_, c)| c.source_position(t)))
+                })
+                .collect();
+
+            doc.apply(Cmd::SplitClip { clip: first, at })
+                .expect("the split must run");
+
+            for (t, was) in before {
+                // After the cut, whichever half now owns the tick must answer the
+                // same. The clip id may change; the frame may not.
+                let now = doc
+                    .tracks()
+                    .iter()
+                    .flat_map(vedit_track_clips)
+                    .find_map(|clip| clip.source_position(t));
+                assert_eq!(
+                    now, was,
+                    "cutting at {cut_second}s moved the frame under {t:?}"
+                );
+            }
+        }
+    }
+
+    fn vedit_track_clips(track: &crate::edl::Track) -> &[Clip] {
+        track.clips()
+    }
+
     #[test]
     fn a_split_outside_the_clip_reports_where_the_clip_is() {
         let mut doc = a_project();

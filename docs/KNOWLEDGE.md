@@ -345,6 +345,24 @@ Con el arreglo marca **1,6 ms** en reposo.
 pantalla, en verde y rojo, con un umbral. Un número inventado que se muestra con
 formato de medición cuesta más que no mostrar nada.
 
+### Cuánto trabaja la ventana durante un scrub
+
+**Medido por el user el 2026-08-17, sobre el build de Windows, arrastrando el
+cabezal rápido y lento:** *"perfecto ahora es muy bajo no supera los 10ms"*.
+
+| qué | valor |
+|---|---|
+| peor trabajo en un redibujado, durante un scrub | **< 10 ms** |
+| lo que tiene un redibujado a 60 Hz | 16 ms |
+| lo que cuesta un decode | 105 ms |
+
+🔑 **El decode cuesta diez veces lo que dura un frame de interfaz, y la ventana no lo
+siente.** Eso es exactamente lo que el worker y el cache existían para lograr.
+
+⛔ **Lo que este número NO dice:** si la imagen alcanza a la mano. Mide que la ventana
+no se traba, no que el frame correcto llegue a tiempo. Eso lo dijo el ojo del user
+por separado: *"el cabezal responde con buena fluides"*.
+
 ### El único tirón real que había: la barra de color
 
 Encontrado buscando el falso 2000 ms. `Preview` decodificaba la barra SMPTE **en el

@@ -92,9 +92,16 @@ rest. One real stall was found and removed on the way: the colour bars were deco
 on the UI thread, which is one ffmpeg process, and the first one on a machine is a
 cold start.
 
-⚠️ **The task stays open for one number.** Its `Done when` asks for the worst frame
-time during a scrub, recorded in `docs/KNOWLEDGE.md`. The number the user gave
-measured the wrong thing, so it cannot be that record.
+### 2026-08-17 · `TASK-0204` · the number, from the fixed instrument
+
+> "perfecto ahora es muy bajo no supera los 10ms"
+
+**The task closes on this.** Its `Done when` asked for the worst frame time during a
+scrub, and here it is: **under 10 ms of work in one redraw, against the 16 ms a
+redraw has at 60 Hz.** The UI thread is doing its own work and nobody else's.
+
+📌 The first report on the same build said 2000 ms. Same window, same hand, same
+scrub. **The only thing that changed was the instrument.**
 
 ### 2026-08-16 · `TASK-0202` · the colour matrix of an untagged file
 
