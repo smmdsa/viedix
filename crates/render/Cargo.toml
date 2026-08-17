@@ -7,8 +7,18 @@ license.workspace = true
 description = "GPU composite, text, and the export path. Takes the canvas as a parameter."
 
 [dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+pollster = "1.0.1"
+thiserror.workspace = true
 vedit-core = { path = "../core" }
 vedit-media = { path = "../media" }
+# 📌 The SAME major as the wgpu that eframe pulls into the app. With two majors
+# the app would carry two copies of the driver and the composite here would not be
+# the composite the window draws. Measured on 2026-08-16: eframe 0.32 uses wgpu 25.
+wgpu = { version = "25", default-features = false, features = ["vulkan", "dx12", "gles", "wgsl"] }
 
 [lints.rust]
 missing_docs = "warn"
+
+[dev-dependencies]
+image = { version = "0.25.9", default-features = false, features = ["png"] }

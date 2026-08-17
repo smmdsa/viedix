@@ -306,6 +306,44 @@ binario directo (no por `cargo run`, que agrega su propio proceso y falsea el n�
 `crates/media/src/cache.rs`: worker aparte, y pedidos de a **12 frames por llamada**,
 porque el costo fijo es el proceso y no la imagen.
 
+### 🔴 El readback de wgpu rellena las filas, y el relleno cae justo en el corte vertical
+
+**Medido el 2026-08-17, `TASK-0301`.** `wgpu` copia una textura a un buffer con las
+filas alineadas a **256 bytes**.
+
+| lienzo | ancho | bytes por fila | ¿múltiplo de 256? |
+|---|---|---|---|
+| 16:9 | 1920 | 7680 | **sí** (7680 = 30 × 256) |
+| **9:16** | **1080** | **4320** | **NO** — llegan rellenadas a 4352 |
+
+🔑 **La trampa es invisible en el export horizontal y arruina el vertical.** Un
+proyecto que probara un solo aspecto enviaría el otro roto, y el roto sería
+justamente el de contenido corto. La cura es copiar **fila por fila** descartando
+el relleno, nunca el buffer entero de una.
+
+`CLAUDE.md` predijo esto antes de que existiera una línea de código. El test
+`the_row_padding_does_not_shear_the_tall_canvas` lo mide buscando el borde entre dos
+colores en veinte filas: un shear mueve ese borde un poco más en cada fila.
+
+### El GPU de WSL se cuelga, y no falla
+
+**Medido el 2026-08-17.** Ampliación de lo anotado el día anterior: no es sólo la
+ventana. **El Vulkan headless también se cuelga**, después de una tanda de creaciones
+de dispositivo. Y no devuelve error: **se queda esperando**, sin imprimir una línea,
+antes de que el harness de tests diga nada.
+
+Consecuencia: `cargo test --workspace` en WSL no volvía nunca. Los cinco tests de GPU
+llevan `#[ignore]` con el comando que los corre de verdad:
+
+```bash
+/mnt/c/Users/mrtia/.cargo/bin/cargo.exe test -p vedit-render \
+    --target-dir target-windows -- --ignored
+```
+
+⚠️ **Un test con `#[ignore]` se pudre si nadie lo corre. Un test que se cuelga frena
+a todos los demás del workspace**, que es peor. Se corren en Windows, que es donde
+`D4` dice que se ejecuta, y ahí pasan los cinco sobre una RTX 3070 Ti.
+
 ### La ventana de WSLg se pone inestable después de muchos arranques
 
 **Observado el 2026-08-16.** Tras abrir y matar unas diez ventanas en pocos minutos

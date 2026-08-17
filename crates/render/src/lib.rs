@@ -14,4 +14,11 @@
 //! range and matrix, the aspect fit, the frame timing, and the audio drift.
 //! `sprints/sprints.md` holds the rule that follows from it.
 //!
-//! The crate is empty today. `TASK-0301` adds the composite.
+//! `TASK-0301` adds the composite. The arithmetic lives in [`layout`], which any
+//! machine can test, and the drawing lives next to it.
+
+pub mod compositor;
+pub mod layout;
+
+pub use compositor::{Canvas, ComposeError, Compositor, Layer};
+pub use layout::{LayerSpec, Placement, layers_at, place, preset_for};
