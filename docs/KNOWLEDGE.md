@@ -253,10 +253,13 @@ para arriba. Esa regla es de la era del DVD. Los tres archivos reales de esta m�
 tienen 460, 666 y 754 líneas y salieron de software que trabaja en BT.709 — **seguir
 la regla de la altura leería dos de los tres con la matriz equivocada.**
 
-⚠️ **Ningún test puede decidir esto. Una persona mirando una imagen sí.** Por eso la
-app permite forzar la matriz en vivo con las teclas `6` y `7`, y `0` vuelve a lo que
-diga el archivo. Y por eso hay dos capturas del mismo frame para comparar:
-`shots/colour-709.png` y `shots/colour-601.png`.
+✅ **RESUELTO el 2026-08-16 por el user, mirando las dos capturas:** *"709 es el
+correcto"*. El default queda como está y ahora es una elección medida, no una
+costumbre. Ningún test podía decidirlo; una persona mirando una imagen sí.
+
+Las teclas `6` y `7` fuerzan la matriz en vivo y `0` vuelve a lo que diga el archivo.
+Las dos capturas del mismo frame quedan como evidencia: `shots/colour-709.png` y
+`shots/colour-601.png`.
 
 📌 **El aviso está en la interfaz, no sólo en el código.** Cuando el color es
 adivinado, la barra de arriba dice `colour guessed` en naranja y el pie del preview

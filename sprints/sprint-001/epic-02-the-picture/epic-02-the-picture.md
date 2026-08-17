@@ -71,6 +71,23 @@ labels, the fit of a 2:02 project, and the playhead at 0:47.
 playhead and nobody turned the wheel. **A still picture cannot report that a zoom
 feels anchored to the cursor.**
 
+### 2026-08-16 · `TASK-0202` · the colour matrix of an untagged file
+
+> "709 es el correcto"
+
+**Artifacts checked: `shots/colour-709.png` and `shots/colour-601.png`**, the same
+frame of `media/video-2.mp4` through the two matrices, with the declared colour bars
+next to it.
+
+**The task closes on this, and it settles a real question.** The build assumes
+BT.709 for a file that declares nothing. `ffmpeg` on its own would have picked
+BT.601 for two of the three real files here, because it chooses by frame height and
+they sit under 720 lines. **The default is now a measured choice, not a habit.**
+
+⚠️ **This verdict is about colour and about nothing else.** It does not say the
+preview is fast, and it cannot: the decode still runs on the UI thread. `TASK-0204`
+carries that, and it needs its own verdict.
+
 ### 2026-08-16 · `TASK-0203` · the Windows build, running
 
 > "exe funciona sin problema, continua"
