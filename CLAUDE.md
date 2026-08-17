@@ -34,6 +34,28 @@ Run `ffmpeg -version` first when decode or export fails.
 
 ## Session workflow
 
+### 🔴 Start Claude Code IN this directory
+
+```bash
+cd /mnt/e/video-editor && claude
+```
+
+**Not from `/mnt/e`.** Claude Code keys a session to the directory it starts in,
+and three things follow that key:
+
+| what | started in `/mnt/e/video-editor` | started in `/mnt/e` |
+|---|---|---|
+| project memory | `projects/-mnt-e-video-editor/memory/` | lands in `projects/-mnt-e/`, mixed with every other project on the drive |
+| `.claude/settings.json` | the project root, so the deny list applies | a subdirectory of the root |
+| `CLAUDE.md` | the project instructions | a file that happens to be nearby |
+| the three skills | project skills | directory-scoped, and only while you touch files under `video-editor/` |
+
+Measured on 2026-08-17: the first sessions ran from `/mnt/e`, and this project's
+memories landed under the `-mnt-e` key next to the transcript. They were moved.
+`/mnt/e/snake-outbreak/files` has its own key for the same reason.
+
+### The skills
+
 Two project skills bookend a work session. Run `/start-session` at the start and
 `/close-session` at the end. The third skill, `/sprint`, drives the board.
 
