@@ -28,7 +28,7 @@ y `sprint next` las saltea diciendo cuál las traba.
 
 | id | pregunta | qué destraba |
 |---|---|---|
-| `D2` | VFR: ¿normalizar a CFR al importar, o guardar los PTS reales? | El diseño de seek y de export. **`TASK-0201` mide primero**, la decisión viene después. Es la única abierta hoy |
+| `D2` | VFR: ¿normalizar a CFR al importar, o guardar los PTS reales? | El diseño de seek y de export. **Ya hay evidencia parcial:** los tres archivos reales son CFR perfecto y ninguno declara color, así que el riesgo que asumimos no aparece en tu material. Falta una captura con VFR real (`TASK-0208`). Es la única abierta |
 
 **Respondidas el 2026-08-16.** El detalle y el porqué de cada una viven en
 `docs/KNOWLEDGE.md`, sección "Decisiones técnicas con su porqué".
@@ -45,7 +45,8 @@ y `sprint next` las saltea diciendo cuál las traba.
   curvas, transiciones básicas, y el servidor MCP embebido.
 - **Después:** NVENC in-process, proxies para preview, seek optimizado.
 - **Sin fecha:** relink de medios movidos, waveform en la timeline, auto-reframe
-  entre 16:9 y 9:16.
+  entre 16:9 y 9:16, una tecla que encaje todo el proyecto en la timeline
+  (`TimelineView::fit` existe y nadie la llama después del primer frame).
 
 ## Cola de QA suelta
 
