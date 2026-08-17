@@ -8,30 +8,17 @@
 //! can avoid: decision `D1` picked the ffmpeg command line as the decode path, so
 //! a machine that cannot run these tests cannot run the editor either.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+mod common;
 
+use std::path::{Path, PathBuf};
+
+use common::{fixture_dir, run_ffmpeg};
 use vedit_core::Ticks;
 use vedit_media::{ProbeError, probe};
 
 /// Where the built files live. They are rebuilt when they are missing.
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join("vedit-probe-fixtures");
-    std::fs::create_dir_all(&dir).expect("the fixture directory must exist");
-    dir
-}
-
-fn run_ffmpeg(arguments: &[&str]) {
-    let output = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-y"])
-        .args(arguments)
-        .output()
-        .expect("ffmpeg must be on the PATH. Decision D1 makes it a hard requirement");
-    assert!(
-        output.status.success(),
-        "ffmpeg refused to build a fixture: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    fixture_dir("probe")
 }
 
 /// A plain 29.97 file. Every frame sits 1001 units apart at a `1/30000` base.
@@ -53,30 +40,9 @@ fn constant_rate_file() -> PathBuf {
     path
 }
 
-/// A file whose frames are spaced irregularly, built by dropping frames.
-///
-/// 🔑 **Its container claims `r_frame_rate = 30/1`.** That claim is the trap the
-/// probe exists to catch.
+/// A file whose frames are spaced irregularly. See `common`.
 fn variable_rate_file() -> PathBuf {
-    let path = scratch().join("vfr.mp4");
-    if !path.exists() {
-        run_ffmpeg(&[
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc=size=320x180:rate=30:duration=6",
-            "-vf",
-            "select='not(mod(n,3))+not(mod(n,7))'",
-            "-vsync",
-            "vfr",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            path.to_str().expect("the path must be text"),
-        ]);
-    }
-    path
+    common::variable_rate_file(&scratch())
 }
 
 /// A file with sound, to check the audio side of the report.

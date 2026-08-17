@@ -4,8 +4,11 @@
 //! does a run fill more than the frame that was asked for, does the memory stay
 //! under its cap, and does the UI side ever block.
 
+mod common;
+
 use std::path::PathBuf;
-use std::process::Command;
+
+use common::{fixture_dir, run_ffmpeg};
 use std::time::{Duration, Instant};
 
 use vedit_core::Ticks;
@@ -14,23 +17,21 @@ use vedit_media::{
 };
 
 fn fixture() -> PathBuf {
-    let dir = std::env::temp_dir().join("vedit-cache-fixtures");
-    std::fs::create_dir_all(&dir).expect("the fixture directory must exist");
-    let path = dir.join("cache-source.mp4");
+    let path = fixture_dir("cache").join("cache-source.mp4");
     if !path.exists() {
-        let output = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-y"])
-            .args([
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=size=320x180:rate=30:duration=8",
-            ])
-            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30"])
-            .arg(&path)
-            .output()
-            .expect("ffmpeg must be on the PATH");
-        assert!(output.status.success());
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x180:rate=30:duration=8",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "30",
+            path.to_str().expect("the path must be text"),
+        ]);
     }
     path
 }

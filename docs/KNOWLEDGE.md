@@ -63,6 +63,60 @@ Queda por medir en Rust: **el stride del readback de `wgpu`**, que alinea las fi
 generador de bytes). El color de una fuente real, con su matriz y su rango declarados,
 lo mide `TASK-0202`.
 
+### El driver NVIDIA de WSL NO se instala: lo proyecta Windows
+
+**Comprobado el 2026-08-17.** `nvidia-smi` dentro de WSL reporta **exactamente la
+misma versión que Windows**, porque `/usr/lib/wsl/lib/libcuda.so.1` y sus vecinas
+las monta WSL desde el driver del host.
+
+🔴 **Instalar un driver NVIDIA adentro de WSL es la forma documentada de romper el
+paso de GPU.** No hay nada que actualizar de este lado: se actualiza el de Windows y
+WSL lo ve solo.
+
+Lo que sí hay instalado por apt, y está bien que esté: `nvidia-container-toolkit`,
+`libnvidia-container` y herramientas de CUDA. **Ningún paquete de driver.**
+
+📌 **Después de cambiar el driver de Windows hay que reiniciar WSL** (`wsl --shutdown`
+desde Windows) para que la proyección se rehaga.
+
+### ffmpeg 9.0.1 en WSL, igualado al de Windows
+
+**Instalado el 2026-08-17** a pedido del user, para cerrar la brecha de cinco años
+entre las dos mitades.
+
+| qué | valor |
+|---|---|
+| origen | `BtbN/FFmpeg-Builds`, release `latest`, asset `ffmpeg-n9.0-latest-linux64-gpl` |
+| versión | `n9.0.1-4-gb3ef323dd2-20260817`, estática, GPL |
+| dónde | `~/.local/bin/{ffmpeg,ffprobe,ffplay}` — ya estaba en el PATH |
+| qué gana | `~/.local/bin` antes que `/usr/bin`, comprobado con `which -a` |
+
+El 4.4.2 de apt sigue en `/usr/bin` sin tocar. No hizo falta `sudo`.
+
+### 🔴 Dos verdes falsos que descubrió el cambio de versión, uno detrás del otro
+
+**El primero: `-vsync` no está obsoleto en 9.0, está ELIMINADO.**
+
+```
+Unrecognized option 'vsync'.
+Error splitting the argument list: Option not found
+```
+
+Se escribe `-fps_mode vfr`, que existe desde 5.1. El fixture de VFR usaba `-vsync`.
+
+**El segundo, y es peor: la suite entera pasó en verde contra 9.0 durante veinte
+minutos.** Los fixtures viven en el temp con `if !path.exists()`, así que **no se
+regeneraron**: los tests estaban midiendo archivos fabricados por el 4.4.2 con un
+binario 9.0. El defecto sólo apareció al borrar el temp a mano.
+
+**La cura estructural:** la carpeta de fixtures lleva la versión de ffmpeg en el
+nombre — `/tmp/vedit-probe-n9-0-1-4-gb3ef323dd2-20260817`. Un binario nuevo fabrica
+fixtures nuevos, y las banderas se prueban contra el ffmpeg que va a correr de
+verdad. Vive en `crates/media/tests/common/mod.rs`.
+
+🔑 **Un cache con clave incompleta no es un cache: es un verde que sobrevive a su
+propia causa.**
+
 ### 🔴 NVENC anda en WSL y NO anda en Windows, en la misma máquina
 
 **Medido el 2026-08-17**, con el ffmpeg que el user acaba de instalar.
@@ -380,9 +434,14 @@ colores en veinte filas: un shear mueve ese borde un poco más en cada fila.
 ### El GPU de WSL se cuelga, y no falla
 
 **Medido el 2026-08-17.** Ampliación de lo anotado el día anterior: no es sólo la
-ventana. **El Vulkan headless también se cuelga**, después de una tanda de creaciones
-de dispositivo. Y no devuelve error: **se queda esperando**, sin imprimir una línea,
-antes de que el harness de tests diga nada.
+ventana. **El Vulkan headless también se cuelga.** Y no devuelve error: **se queda
+esperando**, sin imprimir una línea, antes de que el harness de tests diga nada.
+
+⚠️ **La causa NO está diagnosticada.** Escribí antes que pasaba "después de muchos
+arranques" y eso era una hipótesis mía, nunca medida. El 2026-08-17, con el driver
+del host a mitad de una actualización, `ffmpeg -c:v h264_nvenc` **segfaulteó** y
+`nvidia-smi` dejó de reportar versión: el estado del driver puede haber estado sucio
+todo el tiempo. **Hay que volver a medir después de reiniciar WSL con el driver nuevo.**
 
 Consecuencia: `cargo test --workspace` en WSL no volvía nunca. Los cinco tests de GPU
 llevan `#[ignore]` con el comando que los corre de verdad:

@@ -4,8 +4,11 @@
 //! prove the choice, not that the choice reaches a pixel.** These tests decode
 //! the same frame twice and count how many bytes moved.
 
+mod common;
+
 use std::path::PathBuf;
-use std::process::Command;
+
+use common::{fixture_dir, run_ffmpeg};
 
 use vedit_core::Ticks;
 use vedit_media::{
@@ -14,9 +17,7 @@ use vedit_media::{
 };
 
 fn scratch() -> PathBuf {
-    let dir = std::env::temp_dir().join("vedit-decode-fixtures");
-    std::fs::create_dir_all(&dir).expect("the fixture directory must exist");
-    dir
+    fixture_dir("decode")
 }
 
 /// A moving picture with plenty of colour, and no colour tags at all.
@@ -26,23 +27,17 @@ fn scratch() -> PathBuf {
 fn untagged_source() -> PathBuf {
     let path = scratch().join("untagged.mp4");
     if !path.exists() {
-        let output = Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-y"])
-            .args([
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=size=320x180:rate=30:duration=3",
-            ])
-            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
-            .arg(&path)
-            .output()
-            .expect("ffmpeg must be on the PATH");
-        assert!(
-            output.status.success(),
-            "ffmpeg refused: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x180:rate=30:duration=3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            path.to_str().expect("the path must be text"),
+        ]);
     }
     path
 }
