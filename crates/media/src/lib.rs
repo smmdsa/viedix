@@ -15,6 +15,11 @@
 //!
 //! `TASK-0202` adds the decode. The probe is here today.
 
+pub mod decode;
 pub mod probe;
 
+pub use decode::{
+    ColourInterpretation, ColourMatrix, ColourRange, DecodeError, Frame, decode_frame,
+    decode_frame_as, frame_bytes, interpret_colour, write_colour_bars,
+};
 pub use probe::{MediaInfo, ProbeError, VfrReport, probe};

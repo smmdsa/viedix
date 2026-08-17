@@ -230,6 +230,39 @@ rectángulo.
 ⛔ **No reemplaza el veredicto.** El agente mirando su propio PNG no es tu ojo. Y un
 PNG no dice nada del *feel* de un scrub, que es lo que mide `TASK-0204`.
 
+### La matriz de color mueve el 38% de la imagen
+
+**Medido el 2026-08-16 sobre un frame de `media/video-2.mp4`**, decodificado dos
+veces con lo único distinto siendo la matriz:
+
+```bash
+ffmpeg -ss 3 -i video-2.mp4 -frames:v 1 \
+  -vf "scale=in_color_matrix=bt709:out_range=full" -f rawvideo -pix_fmt rgba - > f709.raw
+# lo mismo con bt601
+cmp -l f709.raw f601.raw | wc -l
+# → 1.513.934 de 4.000.000 bytes = 38% de la imagen
+```
+
+🔑 **No es un matiz. Es más de un tercio de los píxeles.** Y como ninguno de los
+tres archivos reales declara su matriz, alguien tiene que elegir.
+
+**Lo que elige este build, y por qué se aparta de ffmpeg:** ante un archivo sin
+etiqueta asume **BT.709, rango limitado**, y marca la respuesta como *adivinada*.
+ffmpeg solo elige por la altura del frame: BT.601 abajo de 720 líneas, BT.709 de ahí
+para arriba. Esa regla es de la era del DVD. Los tres archivos reales de esta máquina
+tienen 460, 666 y 754 líneas y salieron de software que trabaja en BT.709 — **seguir
+la regla de la altura leería dos de los tres con la matriz equivocada.**
+
+⚠️ **Ningún test puede decidir esto. Una persona mirando una imagen sí.** Por eso la
+app permite forzar la matriz en vivo con las teclas `6` y `7`, y `0` vuelve a lo que
+diga el archivo. Y por eso hay dos capturas del mismo frame para comparar:
+`shots/colour-709.png` y `shots/colour-601.png`.
+
+📌 **El aviso está en la interfaz, no sólo en el código.** Cuando el color es
+adivinado, la barra de arriba dice `colour guessed` en naranja y el pie del preview
+dice `GUESSED` con las teclas para comprobarlo. Una suposición que se lee como un
+hecho es exactamente cómo se termina exportando algo lavado.
+
 ## Gotchas
 
 _Vacío. Acá van los que se cobren en el camino. Los que ya están escritos como

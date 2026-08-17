@@ -8,11 +8,14 @@
 //! picture yet: `TASK-0202` decodes the first frame, and `TASK-0204` connects the
 //! playhead to it.
 
+mod preview;
 mod timeline;
 
 use eframe::egui;
+use preview::Preview;
 use timeline::{TimelineView, label_of};
 use vedit_core::{Clip, Cmd, Document, Rational, Ticks, TrackKind, UndoStack};
+use vedit_media::ColourMatrix;
 
 /// The width kept on the left for track names.
 const LANE_LABEL_WIDTH: f32 = 96.0;
@@ -33,6 +36,7 @@ fn main() -> eframe::Result<()> {
     // one. `preview.frame_at` over MCP uses the same idea in sprint 002.
     let mut shot = None;
     let mut playhead = Ticks::ZERO;
+    let mut matrix = None;
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -40,6 +44,14 @@ fn main() -> eframe::Result<()> {
                 Some(path) => shot = Some(std::path::PathBuf::from(path)),
                 None => {
                     eprintln!("--screenshot needs a path. Try: --screenshot shot.png");
+                    std::process::exit(2);
+                }
+            },
+            "--matrix" => match args.next().as_deref() {
+                Some("601") => matrix = Some(ColourMatrix::Bt601),
+                Some("709") => matrix = Some(ColourMatrix::Bt709),
+                _ => {
+                    eprintln!("--matrix takes 601 or 709");
                     std::process::exit(2);
                 }
             },
@@ -51,7 +63,9 @@ fn main() -> eframe::Result<()> {
                 }
             },
             other => {
-                eprintln!("unknown argument {other}. Use --screenshot <path> or --playhead <s>");
+                eprintln!(
+                    "unknown argument {other}. Use --screenshot <path>, --playhead <s> or --matrix <601|709>"
+                );
                 std::process::exit(2);
             }
         }
@@ -81,7 +95,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(Editor::new(shot, playhead)))
+            Ok(Box::new(Editor::new(shot, playhead, matrix)))
         }),
     )
 }
@@ -110,11 +124,25 @@ struct Editor {
     frames: u32,
     /// The zoom fits the project once, on the first frame that knows the width.
     fitted: bool,
+    /// The picture panel.
+    preview: Preview,
 }
 
 impl Editor {
-    fn new(shot: Option<std::path::PathBuf>, playhead: Ticks) -> Self {
-        let (document, status) = demo_project();
+    fn new(
+        shot: Option<std::path::PathBuf>,
+        playhead: Ticks,
+        matrix: Option<ColourMatrix>,
+    ) -> Self {
+        let sources = media_sources();
+        let first_source = sources.first().and_then(|p| match vedit_media::probe(p) {
+            Ok(info) => Some(info),
+            Err(error) => {
+                eprintln!("cannot read {}: {error}", p.display());
+                None
+            }
+        });
+        let (document, status) = demo_project(&sources);
         let mut view = TimelineView::default();
         view.set_playhead(playhead);
         Self {
@@ -125,6 +153,11 @@ impl Editor {
             shot,
             frames: 0,
             fitted: false,
+            preview: {
+                let mut preview = Preview::new(first_source, colour_bars());
+                preview.force(matrix);
+                preview
+            },
         }
     }
 
@@ -160,12 +193,63 @@ impl Editor {
     }
 }
 
+/// Every video file in the `media` folder, sorted.
+///
+/// The folder is looked for next to the current directory and up the ancestors of
+/// the executable, because a double click from Explorer starts the program in the
+/// folder that holds the exe, not in the project.
+fn media_sources() -> Vec<std::path::PathBuf> {
+    let Some(dir) = find_media_dir() else {
+        return Vec::new();
+    };
+    let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e, "mp4" | "mov" | "mkv" | "webm" | "m4v"))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Look for a `media` folder near the current directory and near the exe.
+fn find_media_dir() -> Option<std::path::PathBuf> {
+    let mut roots = vec![std::path::PathBuf::from(".")];
+    if let Ok(exe) = std::env::current_exe() {
+        roots.extend(exe.ancestors().take(5).map(std::path::Path::to_path_buf));
+    }
+    roots
+        .into_iter()
+        .map(|root| root.join("media"))
+        .find(|candidate| candidate.is_dir())
+}
+
+/// Build the colour bar reference, and read it back.
+///
+/// It is written into the temporary folder, because it is a tool and not a part
+/// of anybody's project.
+fn colour_bars() -> Option<vedit_media::MediaInfo> {
+    let path = std::env::temp_dir().join("vedit-colour-bars.mp4");
+    if !path.exists() {
+        if let Err(error) = vedit_media::write_colour_bars(&path, 640, 360) {
+            eprintln!("cannot build the colour bars: {error}");
+            return None;
+        }
+    }
+    vedit_media::probe(&path).ok()
+}
+
 /// A project to look at, built through the command bus like everything else.
 ///
-/// It runs a little past two minutes, because the `Done when` of `TASK-0203`
-/// asks the user to drag the playhead across a two minute project.
-fn demo_project() -> (Document, String) {
-    let mut doc = Document::new(Rational::FPS_29_97);
+/// It uses the real files in `media` when there are any. **A timeline of made up
+/// names cannot show a picture**, and the picture is the point of this task.
+fn demo_project(sources: &[std::path::PathBuf]) -> (Document, String) {
+    let mut doc = Document::new(Rational::FPS_30);
     let report = |result: Result<_, vedit_core::EditError>| {
         if let Err(error) = result {
             eprintln!("the demo project failed to build: {error}");
@@ -180,52 +264,55 @@ fn demo_project() -> (Document, String) {
         name: "TEXT".to_owned(),
         kind: TrackKind::Video,
     }));
-    report(doc.apply(Cmd::AddTrack {
-        name: "A1".to_owned(),
-        kind: TrackKind::Audio,
-    }));
-
     let video = doc.tracks()[0].id();
     let text = doc.tracks()[1].id();
-    let audio = doc.tracks()[2].id();
 
-    let takes = [
-        ("footage/opening-wide.mp4", 0_i64, 22_i64),
-        ("footage/interview-a.mp4", 22, 41),
-        ("footage/b-roll-street.mp4", 63, 18),
-        ("footage/interview-b.mp4", 81, 27),
-        ("footage/closing-logo.mp4", 108, 14),
-    ];
-    for (path, start, length) in takes {
+    if sources.is_empty() {
+        // Nothing to decode. The timeline still draws, and the preview says so.
+        for (index, length) in [(0_i64, 22_i64), (1, 41), (2, 18)] {
+            report(doc.apply(Cmd::AddClip {
+                track: video,
+                source: format!("media/missing-{index}.mp4").into(),
+                at: Ticks::from_secs(index * 25),
+                source_in: Ticks::ZERO,
+                source_out: Ticks::from_secs(length),
+            }));
+        }
+        return (
+            doc,
+            "no video in media/ — the preview has nothing to show".to_owned(),
+        );
+    }
+
+    let mut at = Ticks::ZERO;
+    for path in sources.iter().take(6) {
+        let length = match vedit_media::probe(path) {
+            Ok(info) => info.duration,
+            Err(error) => {
+                eprintln!("skipping {}: {error}", path.display());
+                continue;
+            }
+        };
         report(doc.apply(Cmd::AddClip {
             track: video,
-            source: path.into(),
-            at: Ticks::from_secs(start),
+            source: path.clone(),
+            at,
             source_in: Ticks::ZERO,
-            source_out: Ticks::from_secs(length),
+            source_out: length,
         }));
+        at += length;
     }
 
-    for (words, start, length) in [("TITLE CARD", 1_i64, 5_i64), ("SUBSCRIBE", 104, 12)] {
-        report(doc.apply(Cmd::AddText {
-            track: text,
-            text: words.to_owned(),
-            at: Ticks::from_secs(start),
-            duration: Ticks::from_secs(length),
-            style: vedit_core::TextStyle::default(),
-        }));
-    }
-
-    report(doc.apply(Cmd::AddClip {
-        track: audio,
-        source: "footage/music-bed.wav".into(),
-        at: Ticks::ZERO,
-        source_in: Ticks::ZERO,
-        source_out: Ticks::from_secs(122),
+    report(doc.apply(Cmd::AddText {
+        track: text,
+        text: "TITLE CARD".to_owned(),
+        at: Ticks::from_secs(1),
+        duration: Ticks::from_secs(4),
+        style: vedit_core::TextStyle::default(),
     }));
 
     let status = format!(
-        "demo project · {} clips · {}",
+        "{} clip(s) from media/ · {}",
         doc.clip_count(),
         label_of(doc.duration())
     );
@@ -246,7 +333,32 @@ impl eframe::App for Editor {
                 ui.separator();
                 ui.label(format!("undo depth {}", self.history.depth()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label("wheel zooms · shift and wheel pans · drag the playhead");
+                    ui.label("wheel zooms · shift+wheel pans · 6 / 7 / 0 set the matrix");
+                    ui.separator();
+                    let source = self.preview.source().map_or_else(
+                        || "no source".to_owned(),
+                        |info| {
+                            format!(
+                                "{} · {}x{}",
+                                info.path
+                                    .file_name()
+                                    .map_or_else(|| "?".into(), |n| n.to_string_lossy()),
+                                info.width,
+                                info.height
+                            )
+                        },
+                    );
+                    ui.label(source);
+                    if let Some(matrix) = self.preview.forced() {
+                        ui.separator();
+                        ui.colored_label(
+                            egui::Color32::from_rgb(240, 190, 90),
+                            format!("forced {matrix:?}"),
+                        );
+                    } else if self.preview.colour().is_some_and(|c| !c.declared) {
+                        ui.separator();
+                        ui.colored_label(egui::Color32::from_rgb(240, 160, 90), "colour guessed");
+                    }
                 });
             });
         });
@@ -255,7 +367,10 @@ impl eframe::App for Editor {
             ui.horizontal(|ui| {
                 ui.label(&self.status);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label("TASK-0203 · no picture yet");
+                    ui.label(match self.preview.source() {
+                        Some(_) => "TASK-0202 · one decoded frame",
+                        None => "TASK-0202 · no source in media/",
+                    });
                 });
             });
         });
@@ -266,27 +381,22 @@ impl eframe::App for Editor {
             .exact_height(timeline_height)
             .show(ctx, |ui| self.draw_timeline(ui));
 
-        // The preview lands here in TASK-0204. An empty black rectangle reads as
-        // a broken window, so the panel says what it is waiting for.
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let rect = ui.available_rect_before_wrap();
-            ui.painter()
-                .rect_filled(rect, 4, egui::Color32::from_gray(16));
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "preview",
-                egui::FontId::proportional(20.0),
-                egui::Color32::from_gray(70),
-            );
-            ui.painter().text(
-                rect.center() + egui::vec2(0.0, 26.0),
-                egui::Align2::CENTER_CENTER,
-                "TASK-0202 decodes the first frame · TASK-0204 connects it to the playhead",
-                egui::FontId::proportional(12.0),
-                egui::Color32::from_gray(55),
-            );
+        // 6 and 7 force a colour matrix, 0 goes back to what the file says.
+        // A user who can flip between them sees in one second what a paragraph
+        // of documentation cannot explain.
+        ctx.input(|i| {
+            if i.key_pressed(egui::Key::Num6) {
+                self.preview.force(Some(ColourMatrix::Bt601));
+            } else if i.key_pressed(egui::Key::Num7) {
+                self.preview.force(Some(ColourMatrix::Bt709));
+            } else if i.key_pressed(egui::Key::Num0) {
+                self.preview.force(None);
+            }
         });
+        let dragging = ctx.input(|i| i.pointer.any_down());
+        self.preview.refresh(ctx, self.view.playhead(), dragging);
+
+        egui::CentralPanel::default().show(ctx, |ui| self.preview.draw(ui));
 
         self.run_the_screenshot(ctx);
     }
