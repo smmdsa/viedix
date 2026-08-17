@@ -71,6 +71,15 @@ labels, the fit of a 2:02 project, and the playhead at 0:47.
 playhead and nobody turned the wheel. **A still picture cannot report that a zoom
 feels anchored to the cursor.**
 
+### 2026-08-17 · `TASK-0209` · the zoom and the pan
+
+> "perfect, ahora si funciona excelente"
+
+**Artifact checked: the live app under the user's hand.** The zoom moves at a pace
+a person can follow, and the pan moves.
+
+**This closes EP-02 except for `TASK-0208`, which only the user can start.**
+
 ### 2026-08-17 · `TASK-0205` · the cut, with two faults found next to it
 
 > "funciona perfecto S undo/redo sin artefactos en los frames, el zoom funciona con
