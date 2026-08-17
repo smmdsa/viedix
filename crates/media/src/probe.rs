@@ -325,6 +325,39 @@ fn parse_seconds(text: &str) -> Option<Ticks> {
     Some(if negative { -total } else { total })
 }
 
+/// 🔴 Where a child process of this crate must work.
+///
+/// **Measured on 2026-08-16 under WSL2, three runs of each combination:**
+///
+/// | working directory | input file | one decode |
+/// |---|---|---|
+/// | `/tmp` | `/tmp` | **85 ms** |
+/// | `/tmp` | `/mnt/e` | **93 ms** |
+/// | `/mnt/e` | `/tmp` | 778 ms |
+/// | `/mnt/e` | `/mnt/e` | 774 ms |
+///
+/// **The cost follows the working directory and ignores where the file lives.**
+/// A child that works on the Windows drive pays nine times over, on every single
+/// call. The project lives on `E:`, so without this every probe and every decode
+/// would carry that toll.
+///
+/// The input path is made absolute before the call, because the child no longer
+/// stands where the caller stands.
+pub(crate) fn child_working_directory() -> std::path::PathBuf {
+    std::env::temp_dir()
+}
+
+/// Make a path absolute, so it survives the change of working directory.
+///
+/// This does not touch the disk. A path that names nothing must stay readable in
+/// the error message.
+pub(crate) fn absolute(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        return path.to_path_buf();
+    }
+    std::env::current_dir().map_or_else(|_| path.to_path_buf(), |cwd| cwd.join(path))
+}
+
 /// Run `ffprobe` and hand back its standard output.
 fn run_ffprobe(path: &Path, arguments: &[&str]) -> Result<String, ProbeError> {
     run_named_prober("ffprobe", path, arguments)
@@ -334,9 +367,10 @@ fn run_ffprobe(path: &Path, arguments: &[&str]) -> Result<String, ProbeError> {
 /// not there, and check that the error says what to do about it.
 fn run_named_prober(program: &str, path: &Path, arguments: &[&str]) -> Result<String, ProbeError> {
     let output = Command::new(program)
+        .current_dir(child_working_directory())
         .args(["-v", "error"])
         .args(arguments)
-        .arg(path)
+        .arg(absolute(path))
         .output()
         .map_err(|source| ProbeError::FfprobeMissing { source })?;
 

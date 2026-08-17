@@ -266,6 +266,62 @@ adivinado, la barra de arriba dice `colour guessed` en naranja y el pie del prev
 dice `GUESSED` con las teclas para comprobarlo. Una suposición que se lee como un
 hecho es exactamente cómo se termina exportando algo lavado.
 
+### 🔴 El cwd del proceso hijo cuesta 9x — el hallazgo más grande hasta ahora
+
+**Medido el 2026-08-16, tres corridas de cada combinación:**
+
+| directorio de trabajo del hijo | archivo de entrada | un decode |
+|---|---|---|
+| `/tmp` | `/tmp` | **85 ms** |
+| `/tmp` | `/mnt/e` | **93 ms** |
+| `/mnt/e` | `/tmp` | 778 ms |
+| `/mnt/e` | `/mnt/e` | 774 ms |
+
+🔑 **El costo sigue al directorio de trabajo y le da igual dónde esté el archivo.**
+Un proceso hijo que trabaja sobre el disco de Windows paga nueve veces, en cada
+llamada. El proyecto vive en `E:`, así que sin esto cada probe y cada decode
+arrastraban ese peaje.
+
+La cura son dos líneas en `crates/media/src/probe.rs`: `child_working_directory()`
+devuelve el temp de Linux, y `absolute()` hace absoluto el path de entrada porque el
+hijo ya no está parado donde el que lo llama. **La suite de tests bajó de 5,14 s a
+0,80 s sola**, sin tocar ningún test.
+
+⚠️ **Casi diseño el cache sobre un número diez veces equivocado.** La primerísima
+medición dio 853 ms para `ffmpeg -version` — sin tocar un archivo — porque era
+**arranque en frío**: la primera invocación carga las bibliotecas de ffmpeg. En
+caliente son 45 ms. **Una sola medición de un proceso frío no es una medición.**
+
+### Cuánto cuesta un decode, ya con la cura
+
+**Medido con `cargo run --release -p vedit-media --example bench`**, corriendo el
+binario directo (no por `cargo run`, que agrega su propio proceso y falsea el número):
+
+| qué | valor |
+|---|---|
+| un frame de 1418x754 | **105 ms** promedio, 132 ms el peor |
+| un redibujado de ventana a 60 Hz | **16 ms** |
+
+**Un decode no entra en un frame de interfaz ni por asomo.** De ahí sale el diseño de
+`crates/media/src/cache.rs`: worker aparte, y pedidos de a **12 frames por llamada**,
+porque el costo fijo es el proceso y no la imagen.
+
+### La ventana de WSLg se pone inestable después de muchos arranques
+
+**Observado el 2026-08-16.** Tras abrir y matar unas diez ventanas en pocos minutos
+—varias con SIGTERM en mitad de la inicialización— el build de Linux dejó de crear
+ventana: se cuelga dentro de wgpu, antes de llegar a nuestro código. Tres intentos
+seguidos, idénticos.
+
+**El build de Windows siguió funcionando en la misma máquina y en el mismo momento.**
+
+📌 **Consecuencia práctica:** para las capturas conviene usar el exe de Windows, que
+además es el que mira el user (`D4`). El build de WSL sigue siendo el loop rápido
+para tests, que no abren ventana.
+
+⛔ **No está diagnosticado a fondo.** No sé si se recupera solo, ni si es el
+compositor o el driver. Si vuelve a pasar y molesta, hay que medirlo de verdad.
+
 ## Gotchas
 
 _Vacío. Acá van los que se cobren en el camino. Los que ya están escritos como

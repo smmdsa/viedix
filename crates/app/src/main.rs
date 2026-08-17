@@ -126,6 +126,16 @@ struct Editor {
     fitted: bool,
     /// The picture panel.
     preview: Preview,
+    /// The longest redraw seen since the window opened.
+    ///
+    /// 🔴 This is the number that says whether the scrub is usable. A decode
+    /// costs about 105 ms and a redraw has 16. If this climbs past 33, the UI
+    /// thread is doing work that belongs on the worker.
+    worst_frame_ms: f32,
+    /// Redraws seen. The first few are startup and do not count.
+    redraws: u32,
+    /// Whether the shutter has been pressed already.
+    asked_for_the_shot: bool,
 }
 
 impl Editor {
@@ -153,6 +163,9 @@ impl Editor {
             shot,
             frames: 0,
             fitted: false,
+            worst_frame_ms: 0.0,
+            redraws: 0,
+            asked_for_the_shot: false,
             preview: {
                 let mut preview = Preview::new(first_source, colour_bars());
                 preview.force(matrix);
@@ -161,14 +174,32 @@ impl Editor {
         }
     }
 
+    /// Keep the longest redraw seen, so the scrub can be judged by a number.
+    fn watch_the_frame_time(&mut self, ctx: &egui::Context) {
+        self.redraws += 1;
+        // The first redraws build fonts, textures and the window itself.
+        if self.redraws < 20 {
+            return;
+        }
+        let seconds = ctx.input(|i| i.unstable_dt);
+        self.worst_frame_ms = self.worst_frame_ms.max(seconds * 1000.0);
+    }
+
     /// Ask for a frame, save it, and close.
     fn run_the_screenshot(&mut self, ctx: &egui::Context) {
         let Some(path) = self.shot.clone() else {
             return;
         };
         self.frames += 1;
-        // The first frames lay out fonts and panels. Capture after that.
-        if self.frames == 3 {
+        // 🔴 Wait for a picture before the shutter.
+        //
+        // The decode is on a worker now, so frame three has nothing to show. A
+        // capture taken then says "decoding the first frame" and reports an empty
+        // cache, which is true and useless. It gives up after 400 redraws so a
+        // broken source still produces a capture of the fault.
+        let settled = self.frames > 3 && (self.preview.has_picture() || self.frames > 400);
+        if settled && !self.asked_for_the_shot {
+            self.asked_for_the_shot = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
         let captured = ctx.input(|i| {
@@ -366,6 +397,26 @@ impl eframe::App for Editor {
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(&self.status);
+                if let Some(cache) = self.preview.cache() {
+                    ui.separator();
+                    ui.label(format!(
+                        "cache {} frames · {} / {} MB · {} runs · {} hits · {} misses",
+                        cache.len(),
+                        cache.bytes() / (1024 * 1024),
+                        cache.byte_cap() / (1024 * 1024),
+                        cache.stats().runs,
+                        cache.stats().hits,
+                        cache.stats().misses,
+                    ));
+                    ui.separator();
+                    // 🔴 The number that says whether the scrub is usable.
+                    let tint = if self.worst_frame_ms > 33.0 {
+                        egui::Color32::from_rgb(235, 110, 100)
+                    } else {
+                        egui::Color32::from_rgb(120, 190, 130)
+                    };
+                    ui.colored_label(tint, format!("worst redraw {:.1} ms", self.worst_frame_ms));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(match self.preview.source() {
                         Some(_) => "TASK-0202 · one decoded frame",
@@ -393,8 +444,8 @@ impl eframe::App for Editor {
                 self.preview.force(None);
             }
         });
-        let dragging = ctx.input(|i| i.pointer.any_down());
-        self.preview.refresh(ctx, self.view.playhead(), dragging);
+        self.preview.refresh(ctx, self.view.playhead());
+        self.watch_the_frame_time(ctx);
 
         egui::CentralPanel::default().show(ctx, |ui| self.preview.draw(ui));
 

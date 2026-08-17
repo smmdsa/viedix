@@ -1,7 +1,16 @@
 //! The picture panel.
 //!
-//! It decodes one frame at the playhead and draws it, next to a colour bar
-//! reference.
+//! It shows the frame at the playhead, next to a colour bar reference.
+//!
+//! # The UI thread never decodes
+//!
+//! **Measured on 2026-08-16: one decode of a 1418x754 frame costs about 105 ms.**
+//! A window redraws sixty times a second, which leaves 16 ms a frame. So the
+//! decode lives on a worker, and this panel reads whatever is already in memory.
+//!
+//! When the frame at the playhead is not here yet, **the panel keeps the last
+//! good picture on screen**. It never goes black, because a black flash reads as
+//! a fault in the file.
 //!
 //! # Why the bars are there
 //!
@@ -9,49 +18,48 @@
 //! On a colour bar, a wrong matrix shows as a green that is not the green everyone
 //! knows. The bars are the one file on this machine that declares its own colour,
 //! so they are the only fixed point to judge the rest against.
-//!
-//! # What this panel does NOT do yet
-//!
-//! It decodes on the UI thread, and only when the pointer is not dragging. A
-//! decode takes tens of milliseconds, so a decode per dragged pixel would stall
-//! the window. **`TASK-0204` owns the worker thread and the cache.** Until then
-//! the picture catches up when you let go.
 
 use eframe::egui;
 use vedit_core::Ticks;
-use vedit_media::{ColourInterpretation, ColourMatrix, MediaInfo, decode_frame_as};
+use vedit_media::{
+    ColourInterpretation, ColourMatrix, DEFAULT_BYTE_CAP, FrameCache, MediaInfo, decode_frame_as,
+};
 
-/// One picture on screen, and what it took to get there.
+/// One picture on screen, and the cache behind it.
 pub struct Preview {
     /// The file the picture comes from.
     source: Option<MediaInfo>,
-    /// The colour bar reference.
-    bars: Option<MediaInfo>,
-    /// The texture of the last frame that came back.
+    /// Frames in memory, and the worker that fills them.
+    cache: Option<FrameCache>,
+    /// The texture of the last frame that arrived.
     texture: Option<egui::TextureHandle>,
-    /// The texture of the bars.
+    /// Which frame number the texture holds.
+    shown_index: Option<i64>,
+    /// The colour bar reference.
     bars_texture: Option<egui::TextureHandle>,
-    /// Where the picture on screen was taken from.
-    shown_at: Option<Ticks>,
+    /// The bars, kept until they are decoded once.
+    bars: Option<MediaInfo>,
     /// A matrix the user forced, to see the difference with their own eyes.
     forced: Option<ColourMatrix>,
-    /// What the last decode reported, when it failed.
-    error: Option<String>,
-    /// How the colour of the last frame was read.
+    /// How the colour of the picture on screen was read.
     colour: Option<ColourInterpretation>,
 }
 
 impl Preview {
     /// Build a panel over a source, and over a bar reference.
     pub fn new(source: Option<MediaInfo>, bars: Option<MediaInfo>) -> Self {
+        let cache = source.clone().map(|info| {
+            let colour = vedit_media::interpret_colour(&info);
+            FrameCache::new(info, colour, DEFAULT_BYTE_CAP)
+        });
         Self {
             source,
-            bars,
+            cache,
             texture: None,
+            shown_index: None,
             bars_texture: None,
-            shown_at: None,
+            bars,
             forced: None,
-            error: None,
             colour: None,
         }
     }
@@ -66,47 +74,62 @@ impl Preview {
         self.forced
     }
 
-    /// Force a matrix, or go back to what the file says.
-    pub const fn force(&mut self, matrix: Option<ColourMatrix>) {
-        self.forced = matrix;
-        // The picture on screen was read the other way. Ask for it again.
-        self.shown_at = None;
-    }
-
     /// How the colour of the picture on screen was read.
     pub const fn colour(&self) -> Option<ColourInterpretation> {
         self.colour
     }
 
-    /// Decode the frame at the playhead, when the picture is out of date.
+    /// Whether a picture is on screen yet.
+    pub const fn has_picture(&self) -> bool {
+        self.texture.is_some()
+    }
+
+    /// The cache, for the panel that reports its size.
+    pub const fn cache(&self) -> Option<&FrameCache> {
+        self.cache.as_ref()
+    }
+
+    /// Force a matrix, or go back to what the file says.
     ///
-    /// `busy` says the user is dragging. A decode per dragged pixel would stall
-    /// the window, so the picture waits until the hand stops.
-    pub fn refresh(&mut self, ctx: &egui::Context, at: Ticks, busy: bool) {
+    /// Every frame in memory was read the other way, so the cache empties.
+    pub fn force(&mut self, matrix: Option<ColourMatrix>) {
+        self.forced = matrix;
+        let (Some(info), Some(cache)) = (self.source.as_ref(), self.cache.as_mut()) else {
+            return;
+        };
+        cache.set_colour(colour_for(info, matrix));
+        self.shown_index = None;
+    }
+
+    /// Take whatever the worker finished, and put it on screen.
+    ///
+    /// 🔴 **Nothing here waits.** It reads the cache, and the cache answers from
+    /// memory or answers nothing.
+    pub fn refresh(&mut self, ctx: &egui::Context, at: Ticks) {
         if self.bars_texture.is_none() {
             self.load_bars(ctx);
         }
-        let Some(info) = self.source.clone() else {
+        let Some(cache) = self.cache.as_mut() else {
             return;
         };
-        if busy || self.shown_at == Some(at) {
+        cache.poll();
+
+        let index = cache.index_of(at);
+        if self.shown_index == Some(index) {
             return;
         }
-        let colour = colour_for(&info, self.forced);
-        match decode_frame_as(&info, at.min(info.video_duration), colour) {
-            Ok(frame) => {
-                let image = egui::ColorImage::from_rgba_unmultiplied(
-                    [frame.width as usize, frame.height as usize],
-                    &frame.rgba,
-                );
-                self.texture =
-                    Some(ctx.load_texture("preview", image, egui::TextureOptions::LINEAR));
-                self.colour = Some(frame.colour);
-                self.error = None;
-            }
-            Err(error) => self.error = Some(error.to_string()),
+        if let Some(frame) = cache.frame_at(at) {
+            let image = egui::ColorImage::from_rgba_unmultiplied(
+                [frame.width as usize, frame.height as usize],
+                &frame.rgba,
+            );
+            self.colour = Some(frame.colour);
+            self.texture = Some(ctx.load_texture("preview", image, egui::TextureOptions::LINEAR));
+            self.shown_index = Some(index);
+        } else {
+            // The frame is on its way. Keep the last good picture, and come back.
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
-        self.shown_at = Some(at);
     }
 
     fn load_bars(&mut self, ctx: &egui::Context) {
@@ -134,7 +157,7 @@ impl Preview {
         ui.painter()
             .rect_filled(area, 4, egui::Color32::from_gray(16));
 
-        if let Some(message) = &self.error {
+        if let Some(message) = self.cache.as_ref().and_then(FrameCache::error) {
             ui.painter().text(
                 area.center(),
                 egui::Align2::CENTER_CENTER,
@@ -148,7 +171,10 @@ impl Preview {
             ui.painter().text(
                 area.center(),
                 egui::Align2::CENTER_CENTER,
-                "no source. Put a video in media/ and start again",
+                match self.source {
+                    Some(_) => "decoding the first frame…",
+                    None => "no source. Put a video in media/ and start again",
+                },
                 egui::FontId::proportional(15.0),
                 egui::Color32::from_gray(80),
             );

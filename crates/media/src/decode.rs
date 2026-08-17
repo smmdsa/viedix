@@ -218,12 +218,15 @@ pub fn decode_frame_as(
     let seconds = seconds_text(at);
 
     let output = Command::new("ffmpeg")
+        // See `probe::child_working_directory`: a child that works on the Windows
+        // drive costs nine times as much, measured.
+        .current_dir(crate::probe::child_working_directory())
         .args(["-v", "error", "-nostdin"])
         // Seeking before `-i` is fast, and ffmpeg has been frame accurate here
         // since 2.1. The fast path with its cache belongs to TASK-0204.
         .args(["-ss", &seconds])
         .arg("-i")
-        .arg(&info.path)
+        .arg(crate::probe::absolute(&info.path))
         .args(["-frames:v", "1", "-vf", &filter])
         .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
         .output()
@@ -253,6 +256,72 @@ pub fn decode_frame_as(
         at,
         colour,
     })
+}
+
+/// Read a run of frames that follow each other, in one call.
+///
+/// 🔑 **The fixed cost of a decode is the process, not the picture.** Measured on
+/// 2026-08-16: one frame of 1418x754 costs about 105 ms, and the ffmpeg process by
+/// itself accounts for most of it. Asking for a run spreads that cost over every
+/// frame in the run, which is what makes a scrub possible at all.
+///
+/// The run stops early with whatever came back when the file ends inside it.
+///
+/// # Errors
+///
+/// The same as [`decode_frame`], except that a short answer is not an error: it
+/// means the file ended.
+pub fn decode_run(
+    info: &MediaInfo,
+    from: Ticks,
+    count: u32,
+    colour: ColourInterpretation,
+) -> Result<Vec<Frame>, DecodeError> {
+    let one = frame_bytes(info.width, info.height);
+    if one == 0 || count == 0 {
+        return Ok(Vec::new());
+    }
+    let filter = format!(
+        "scale=in_color_matrix={}:in_range={}:out_range=full",
+        colour.matrix.as_ffmpeg(),
+        colour.range.as_ffmpeg()
+    );
+
+    let output = Command::new("ffmpeg")
+        .current_dir(crate::probe::child_working_directory())
+        .args(["-v", "error", "-nostdin"])
+        .args(["-ss", &seconds_text(from)])
+        .arg("-i")
+        .arg(crate::probe::absolute(&info.path))
+        .args(["-frames:v", &count.to_string(), "-vf", &filter])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .output()
+        .map_err(|source| DecodeError::FfmpegMissing { source })?;
+
+    if !output.status.success() {
+        return Err(DecodeError::Rejected {
+            path: info.path.clone(),
+            at: from,
+            message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+
+    // One frame of the source, in ticks. It comes from the declared rate, which
+    // the probe already checked against the real spacing.
+    let step = Ticks::from_frame(1, info.declared_frame_rate);
+    let whole = output.stdout.len() / one;
+    let mut frames = Vec::with_capacity(whole);
+    for index in 0..whole {
+        let start = index * one;
+        frames.push(Frame {
+            width: info.width,
+            height: info.height,
+            rgba: output.stdout[start..start + one].to_vec(),
+            at: Ticks(from.0 + step.0 * index as i64),
+            colour,
+        });
+    }
+    Ok(frames)
 }
 
 /// How many bytes one RGBA frame needs.
@@ -285,6 +354,7 @@ pub fn seconds_text(at: Ticks) -> String {
 /// Returns [`DecodeError`] when `ffmpeg` is missing or refuses to write.
 pub fn write_colour_bars(path: &Path, width: u32, height: u32) -> Result<(), DecodeError> {
     let output = Command::new("ffmpeg")
+        .current_dir(crate::probe::child_working_directory())
         .args(["-v", "error", "-nostdin", "-y"])
         .args(["-f", "lavfi", "-i"])
         .arg(format!("smptebars=size={width}x{height}:duration=1:rate=1"))
@@ -300,7 +370,7 @@ pub fn write_colour_bars(path: &Path, width: u32, height: u32) -> Result<(), Dec
             "-color_range",
             "tv",
         ])
-        .arg(path)
+        .arg(crate::probe::absolute(path))
         .output()
         .map_err(|source| DecodeError::FfmpegMissing { source })?;
 
