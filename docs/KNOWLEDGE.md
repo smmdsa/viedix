@@ -76,6 +76,7 @@ puede repetir.
 | `long.mp4` | 120 s, para medir que el probe no camina el archivo entero | lo fabrica el test |
 | **`/mnt/e/snake-outbreak/mkt/test.mp4`** | **archivo REAL, vertical 368x666** | ya estaba en el disco |
 | **`media/video.mp4`** | **archivo REAL del user, 510x460, con audio** | lo puso el user el 2026-08-16 |
+| **`media/video-2.mp4`** | **archivo REAL del user, 1418x754, con audio** | lo puso el user el 2026-08-16 |
 | _(falta)_ | **una captura con VFR de verdad** | `TASK-0208` sigue abierta |
 
 Los tests fabrican sus propios archivos con ffmpeg y no se commitea ninguno.
@@ -140,14 +141,26 @@ devuelve una sola fila:
 dijo exactamente lo mismo: 168 huecos, mediana 3000 ticks, desviación 0. La bandera
 está bien.
 
-| archivo real | tamaño | rate | VFR | color declarado |
-|---|---|---|---|---|
-| `snake-outbreak/mkt/test.mp4` | 368x666 | 30,00 | no | **ninguno** |
-| `media/video.mp4` | 510x460 | 30,00 | no | **ninguno** |
+| archivo real | tamaño | proporción | rate | VFR | color declarado | huecos |
+|---|---|---|---|---|---|---|
+| `snake-outbreak/mkt/test.mp4` | 368x666 | 0,55 (vertical) | 30,00 | no | **ninguno** | 267 |
+| `media/video.mp4` | 510x460 | 1,11 | 30,00 | no | **ninguno** | `168 × 1000` |
+| `media/video-2.mp4` | 1418x754 | 1,88 | 30,00 | no | **ninguno** | `296 × 1000` |
 
-🔑 **Dos de dos archivos reales son CFR perfecto, y dos de dos no declaran ni matriz
-ni rango de color.** Son dos muestras, no un censo, pero apuntan a algo: el material
-con el que trabaja este user ya pasó por un export, no sale crudo de una cámara.
+En los dos últimos, `ffprobe ... packet=pts | sort -n | awk | uniq -c` devuelve **una
+sola fila**: un único valor de hueco, repetido en el archivo entero. Cero variación.
+
+🔑 **Tres de tres archivos reales son CFR perfecto a 30,00 fps, con audio a 48 kHz, y
+ninguno declara matriz ni rango de color.** No es un censo, pero ya es un patrón: el
+material de este user **ya pasó por un export**, no sale crudo de una cámara.
+
+🔑 **Y ninguno de los tres es 16:9.** Las proporciones son 0,55 · 1,11 · 1,88 contra
+el 1,78 de 16:9. **El material real llega en tamaños arbitrarios**, así que `FitMode`
+y el override por aspecto no son una comodidad: son el caso normal, no el borde.
+
+⚠️ **Consecuencia para el orden del trabajo:** el riesgo que asumimos (VFR) no aparece
+en el material real, y el que no habíamos priorizado (sin etiqueta de color) aparece
+en el 100%.
 
 ⛔ **Lo que sigue sin medirse:** ningún archivo con VFR **real**. La bandera se probó
 en verdadero sólo contra un sintético. `D2` no se decide hasta que haya uno.

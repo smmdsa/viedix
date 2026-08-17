@@ -73,10 +73,17 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// A clock reading, in minutes, seconds and milliseconds.
+///
+/// 🔴 **The remainder is printed in MILLISECONDS, never in ticks.** An earlier
+/// version printed the raw tick remainder, so 9.92 seconds came out as
+/// `0:09.82800`, which every reader takes for 9.828 seconds. A number that reads
+/// as the wrong number is worse than no number.
 fn as_clock(at: Ticks) -> String {
     let total = at.0 / TICKS_PER_SECOND;
     let rest = (at.0 % TICKS_PER_SECOND).abs();
-    format!("{}:{:02}.{:05}", total / 60, total % 60, rest)
+    let milliseconds = rest * 1000 / TICKS_PER_SECOND;
+    format!("{}:{:02}.{milliseconds:03}", total / 60, total % 60)
 }
 
 /// Turn one gap between frames into a rate, with no float in the sum.
