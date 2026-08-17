@@ -75,7 +75,8 @@ puede repetir.
 | `with-audio.mp4` | video 25 fps + audio 48 kHz | lo fabrica el test, en el temp |
 | `long.mp4` | 120 s, para medir que el probe no camina el archivo entero | lo fabrica el test |
 | **`/mnt/e/snake-outbreak/mkt/test.mp4`** | **archivo REAL, vertical 368x666** | ya estaba en el disco |
-| _(falta)_ | **captura real de celular u OBS, VFR de verdad** | `TASK-0208`, es tuya |
+| **`media/video.mp4`** | **archivo REAL del user, 510x460, con audio** | lo puso el user el 2026-08-16 |
+| _(falta)_ | **una captura con VFR de verdad** | `TASK-0208` sigue abierta |
 
 Los tests fabrican sus propios archivos con ffmpeg y no se commitea ninguno.
 
@@ -104,6 +105,49 @@ archivo real que lo demuestra.
 declara ni matriz ni rango de color**. `TASK-0202` y `TASK-0302` tienen que decidir
 qué asumir cuando no hay etiqueta, y esa decisión es el origen clásico del "se ve
 lavado". No la puede contestar un test.
+
+### El audio dura más que el video, y una importación ingenua lo corta
+
+🔴 **Encontrado el 2026-08-16 contrastando el probe contra `ffprobe` a mano**, sobre
+`media/video.mp4` que puso el user. Ese contraste manual es un paso del `Done when`
+de `TASK-0201`, y es el paso que encontró el error.
+
+```
+stream 0  video  5.633300 s
+stream 1  audio  5.653313 s
+format           5.653313 s
+```
+
+El probe reportaba **la duración del stream de video**. Un clip importado con ese
+número **pierde los últimos 20 ms de audio en silencio**, y nadie escucha lo que
+falta hasta el final de una edición larga.
+
+Ahora `MediaInfo` lleva dos campos: `duration` es el archivo entero (el contenedor,
+que conoce el stream más largo) y `video_duration` es sólo la imagen. El renderer
+necesita el segundo; la importación usa el primero.
+
+### Los dos archivos reales que hay son CFR, y ninguno declara color
+
+**Medido el 2026-08-16 con el contraste a mano.** En `media/video.mp4`, el comando
+`ffprobe -show_entries packet=pts | sort -n | awk` sobre **todos** los paquetes
+devuelve una sola fila:
+
+```
+    168 1000
+```
+
+**Un único valor de hueco, 168 veces.** Cero variación en el archivo entero. El probe
+dijo exactamente lo mismo: 168 huecos, mediana 3000 ticks, desviación 0. La bandera
+está bien.
+
+| archivo real | tamaño | rate | VFR | color declarado |
+|---|---|---|---|---|
+| `snake-outbreak/mkt/test.mp4` | 368x666 | 30,00 | no | **ninguno** |
+| `media/video.mp4` | 510x460 | 30,00 | no | **ninguno** |
+
+🔑 **Dos de dos archivos reales son CFR perfecto, y dos de dos no declaran ni matriz
+ni rango de color.** Son dos muestras, no un censo, pero apuntan a algo: el material
+con el que trabaja este user ya pasó por un export, no sale crudo de una cámara.
 
 ⛔ **Lo que sigue sin medirse:** ningún archivo con VFR **real**. La bandera se probó
 en verdadero sólo contra un sintético. `D2` no se decide hasta que haya uno.

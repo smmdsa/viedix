@@ -50,8 +50,16 @@ const VFR_TOLERANCE_PERCENT: i64 = 25;
 pub struct MediaInfo {
     /// The file, as the caller gave it.
     pub path: PathBuf,
-    /// How long the file runs.
+    /// How long the WHOLE file runs, the longest stream included.
+    ///
+    /// 🔴 **This is the container duration, not the video one, and the two
+    /// differ.** Measured on 2026-08-16 against `media/video.mp4`: the video
+    /// stream runs 5.633300 s and the audio runs 5.653313 s. An import that
+    /// trusted the video number would drop the last 20 milliseconds of sound,
+    /// and nobody would hear what was missing until the end of a long edit.
     pub duration: Ticks,
+    /// How long the picture runs. See the warning on [`MediaInfo::duration`].
+    pub video_duration: Ticks,
     /// The rate the container claims. **It can lie. See [`MediaInfo::vfr`].**
     pub declared_frame_rate: Rational,
     /// The average rate the container reports.
@@ -174,18 +182,27 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo, ProbeError> {
             message: "the video stream declares no time base".to_owned(),
         })?;
 
-    let duration = video
+    let video_duration = video
         .duration
         .as_deref()
-        .or(report.format.as_ref().and_then(|f| f.duration.as_deref()))
         .and_then(parse_seconds)
         .unwrap_or(Ticks::ZERO);
+    // The container knows the longest stream. Take the widest span we can see,
+    // so an import never cuts a stream it did not look at.
+    let duration = report
+        .format
+        .as_ref()
+        .and_then(|f| f.duration.as_deref())
+        .and_then(parse_seconds)
+        .unwrap_or(Ticks::ZERO)
+        .max(video_duration);
 
     let vfr = measure_frame_spacing(path, time_base)?;
 
     Ok(MediaInfo {
         path: path.to_path_buf(),
         duration,
+        video_duration,
         declared_frame_rate: parse_rational(video.r_frame_rate.as_deref())
             .unwrap_or(Rational::FPS_30),
         average_frame_rate: parse_rational(video.avg_frame_rate.as_deref())

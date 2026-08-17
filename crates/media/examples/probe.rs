@@ -19,9 +19,14 @@ fn main() -> std::process::ExitCode {
         Ok(info) => {
             println!("path            {}", info.path.display());
             println!(
-                "duration        {} ticks = {}",
+                "duration        {} ticks = {}   (the whole file)",
                 info.duration.0,
                 as_clock(info.duration)
+            );
+            println!(
+                "  picture only  {} ticks = {}",
+                info.video_duration.0,
+                as_clock(info.video_duration)
             );
             println!("size            {}x{}", info.width, info.height);
             println!("pixel format    {}", info.pixel_format);

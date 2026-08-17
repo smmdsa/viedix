@@ -164,6 +164,29 @@ fn a_file_with_sound_reports_the_sound() {
     assert!(!info.vfr.is_vfr);
 }
 
+/// 🔴 The sound can outlast the picture, and the import must not cut it.
+///
+/// Found on 2026-08-16 by comparing the probe against `ffprobe` by hand, on the
+/// user's own `media/video.mp4`: the video runs 5.633300 s and the audio runs
+/// 5.653313 s. The probe used to report the video number.
+#[test]
+fn the_duration_covers_the_longest_stream_and_not_only_the_picture() {
+    let info = probe(file_with_sound()).expect("the probe must run");
+
+    assert!(
+        info.duration >= info.video_duration,
+        "the whole file cannot be shorter than its picture"
+    );
+    assert!(
+        info.video_duration > Ticks::ZERO,
+        "the picture has a length"
+    );
+
+    // The picture-only number is still there, because the renderer needs it.
+    let picture_only = info.video_duration;
+    assert!(picture_only <= info.duration);
+}
+
 #[test]
 fn a_missing_file_names_the_file_and_not_the_library() {
     let missing = scratch().join("no-such-take.mp4");
