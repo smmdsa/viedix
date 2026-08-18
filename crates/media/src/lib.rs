@@ -15,10 +15,15 @@
 //!
 //! `TASK-0202` adds the decode. The probe is here today.
 
+pub mod audio;
 pub mod cache;
 pub mod decode;
 pub mod probe;
 
+pub use audio::{
+    AudioError, AudioReport, AudioSpan, EXPORT_SAMPLE_RATE, mux, render_timeline, samples_for,
+    ticks_for,
+};
 pub use cache::{CacheStats, DEFAULT_BYTE_CAP, FrameCache, RUN_LENGTH};
 pub use decode::{
     ColourInterpretation, ColourMatrix, ColourRange, DecodeError, Frame, decode_frame,

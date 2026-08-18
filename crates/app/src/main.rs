@@ -11,12 +11,16 @@
 //! a colour matrix and `0` returns to what the file declares. Most real files
 //! declare nothing, so somebody has to look.
 
+mod export_panel;
 mod preview;
 mod timeline;
+mod transport;
 
 use eframe::egui;
+use export_panel::ExportPanel;
 use preview::Preview;
 use timeline::{TimelineView, label_of};
+use transport::Transport;
 use vedit_core::{Clip, Cmd, Document, Rational, Ticks, TrackKind, UndoStack};
 use vedit_media::ColourMatrix;
 
@@ -41,6 +45,17 @@ fn main() -> eframe::Result<()> {
     let mut playhead = Ticks::ZERO;
     let mut matrix = None;
     let mut cut_on_start = false;
+    let mut show_export = false;
+    let mut play_on_start = false;
+    let mut export_now = false;
+    let mut export = None;
+    let mut aspects = vec![vedit_core::Aspect::Landscape];
+    let mut seconds = None;
+    let mut seconds_count = None;
+    let mut repeat = 1_usize;
+    let mut probe_only = None;
+    let mut encoder = None;
+    let mut fps = None;
     let mut args = std::env::args().skip(1);
     while let Some(argument) = args.next() {
         match argument.as_str() {
@@ -51,9 +66,88 @@ fn main() -> eframe::Result<()> {
                     std::process::exit(2);
                 }
             },
+            // `--export <path>` composites the timeline into a file and quits.
+            // No window opens. The GPU still runs, so this needs the toolchain
+            // that decision `D4` names for anything that touches a driver.
+            "--export" => match args.next() {
+                Some(path) => export = Some(std::path::PathBuf::from(path)),
+                None => {
+                    eprintln!("--export needs a path. Try: --export out.mp4");
+                    std::process::exit(2);
+                }
+            },
+            "--aspect" => match args.next().as_deref() {
+                Some("16:9") => aspects = vec![vedit_core::Aspect::Landscape],
+                Some("9:16") => aspects = vec![vedit_core::Aspect::Portrait],
+                // 🔑 `both` is the sprint in one word: two files, one project,
+                // no edit in between.
+                Some("both") => aspects = vedit_core::Aspect::ALL.to_vec(),
+                _ => {
+                    eprintln!("--aspect takes 16:9, 9:16 or both");
+                    std::process::exit(2);
+                }
+            },
+            "--seconds" => match args.next().and_then(|s| s.parse::<i64>().ok()) {
+                Some(count) if count > 0 => {
+                    seconds = Some(Ticks::from_secs(count));
+                    seconds_count = Some(count);
+                }
+                _ => {
+                    eprintln!("--seconds needs whole seconds above zero. Try: --seconds 10");
+                    std::process::exit(2);
+                }
+            },
+            // 🔑 `TASK-0401`: the export rate is a setting, not the project
+            // timebase. `--fps 60` writes a 60 fps file from a 30 fps project.
+            "--fps" => match args.next().as_deref().and_then(vedit_render::parse_rate) {
+                Some(rate) => fps = Some(rate),
+                None => {
+                    eprintln!(
+                        "--fps takes a rate: 24, 25, 30, 50, 60, a fraction like \
+                         30000/1001, or 29.97"
+                    );
+                    std::process::exit(2);
+                }
+            },
+            "--encoder" => match args.next().as_deref() {
+                Some("nvenc") => encoder = Some(vedit_render::Encoder::Nvenc),
+                Some("x264") => encoder = Some(vedit_render::Encoder::X264),
+                Some("auto") => encoder = None,
+                _ => {
+                    eprintln!("--encoder takes nvenc, x264 or auto");
+                    std::process::exit(2);
+                }
+            },
+            // 🔑 Repeat the sources to build a LONG timeline. A sync fault of
+            // two frames is invisible in the first second and obvious after two
+            // minutes, and `media/` holds 15 seconds. `TASK-0304` asks the user
+            // to watch two minutes, so the demo project must be able to reach it.
+            "--repeat" => match args.next().and_then(|s| s.parse::<usize>().ok()) {
+                Some(times) if times > 0 => repeat = times,
+                _ => {
+                    eprintln!("--repeat needs a whole count above zero. Try: --repeat 9");
+                    std::process::exit(2);
+                }
+            },
+            // 🔑 `--probe` asks OUR probe what a file is, and prints the
+            // evidence behind the VFR flag. `TASK-0208` needs it: a flag that
+            // nobody can run against a real file cannot be checked.
+            "--probe" => probe_only = Some(args.next().map(std::path::PathBuf::from)),
             // Cut once at the playhead before the shutter, so a capture can show
             // the timeline on each side of a cut.
             "--cut" => cut_on_start = true,
+            // Open the export panel at start, so a capture can show it.
+            "--show-export" => show_export = true,
+            // 🔑 Press play at start. With `--screenshot` the shutter waits for
+            // the playhead to pass one second, so the capture PROVES the clock
+            // ran, instead of proving that a button was drawn.
+            "--play" => play_on_start = true,
+            // Open the panel AND press its button. The capture then proves the
+            // worker path, not just the drawing of it.
+            "--export-now" => {
+                show_export = true;
+                export_now = true;
+            }
             "--matrix" => match args.next().as_deref() {
                 Some("601") => matrix = Some(ColourMatrix::Bt601),
                 Some("709") => matrix = Some(ColourMatrix::Bt709),
@@ -71,11 +165,38 @@ fn main() -> eframe::Result<()> {
             },
             other => {
                 eprintln!(
-                    "unknown argument {other}. Use --screenshot <path>, --playhead <s>, --matrix <601|709> or --cut"
+                    "unknown argument {other}. Use --screenshot <path>, --export <path>, \
+                     --aspect <16:9|9:16|both>, --seconds <n>, --fps <n>, \
+                     --encoder <nvenc|x264|auto>, \
+                     --playhead <s>, --matrix <601|709>, --repeat <n>, --play, \
+                     --probe [path], --show-export, --export-now or --cut"
                 );
                 std::process::exit(2);
             }
         }
+    }
+
+    if let Some(path) = probe_only {
+        std::process::exit(run_the_probe(path.as_deref()));
+    }
+
+    // The panel needs the base too, and the branch below moves `export`.
+    let panel_base = export
+        .clone()
+        .unwrap_or_else(|| std::path::PathBuf::from("exports/cut.mp4"));
+
+    // 🔴 `--export-now` opens a WINDOW and presses the panel button. It reuses
+    // `--export` for the base name only, so it must not take the headless path.
+    if let Some(path) = export.filter(|_| !export_now) {
+        std::process::exit(run_the_export(
+            &path,
+            &aspects,
+            seconds,
+            encoder,
+            fps,
+            cut_on_start,
+            repeat,
+        ));
     }
 
     // 🔴 Pick the backends by hand, and leave OpenGL out.
@@ -102,9 +223,241 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(Editor::new(shot, playhead, matrix, cut_on_start)))
+            Ok(Box::new(Editor::new(Startup {
+                shot: shot.clone(),
+                playhead,
+                matrix,
+                cut: cut_on_start,
+                play: play_on_start,
+                repeat,
+                show_export,
+                export_now: export_now.then(|| (panel_base.clone(), seconds_count)),
+            })))
         }),
     )
+}
+
+/// Print what a file IS, with the evidence behind every flag.
+///
+/// 🔴 **The VFR flag is the reason this exists.** `CLAUDE.md` names a variable
+/// frame rate as one of the traps of this project, and the probe answers it by
+/// measuring the real spacing of the packets instead of reading the header. A
+/// flag nobody can run against their own file is a flag nobody can check.
+///
+/// With no path it reads every file in `media/`.
+///
+/// Returns the process exit code.
+fn run_the_probe(path: Option<&std::path::Path>) -> i32 {
+    let files: Vec<std::path::PathBuf> = match path {
+        Some(one) => vec![one.to_path_buf()],
+        None => media_sources(),
+    };
+    if files.is_empty() {
+        eprintln!("nothing to probe. Put a file in media/, or name one: --probe take.mp4");
+        return 1;
+    }
+
+    let mut worst = 0;
+    for file in files {
+        println!("{}", file.display());
+        let info = match vedit_media::probe(&file) {
+            Ok(info) => info,
+            Err(error) => {
+                eprintln!("  {error}");
+                worst = 1;
+                continue;
+            }
+        };
+        println!(
+            "  {}x{} · {} · declared {} · average {} · MEASURED {}{}",
+            info.width,
+            info.height,
+            info.pixel_format,
+            info.declared_frame_rate,
+            info.average_frame_rate,
+            info.measured_frame_rate(),
+            // A turn changes the shape a decode hands back. Say so, or the size
+            // above looks like it disagrees with every other tool.
+            if info.rotation == 0 {
+                String::new()
+            } else {
+                format!(
+                    " · TURNED {} deg (the size above is after the turn)",
+                    info.rotation
+                )
+            }
+        );
+        println!(
+            "  duration {} · video {} · audio {}",
+            label_of(info.duration),
+            label_of(info.video_duration),
+            if info.has_audio {
+                info.sample_rate
+                    .map_or_else(|| "yes".to_owned(), |rate| format!("{rate} Hz"))
+            } else {
+                "none".to_owned()
+            }
+        );
+        println!(
+            "  colour {} / {}",
+            info.color_space.as_deref().unwrap_or("NOT DECLARED"),
+            info.color_range.as_deref().unwrap_or("NOT DECLARED")
+        );
+
+        // 🔑 The flag AND its evidence. A bare boolean cannot be argued with.
+        let vfr = info.vfr;
+        let share = if vfr.median_gap.0 > 0 {
+            vfr.max_deviation.0 as f32 / vfr.median_gap.0 as f32 * 100.0
+        } else {
+            0.0
+        };
+        println!(
+            "  VFR: {} · median gap {:.2} ms · worst deviation {:.2} ms ({share:.1}%) · {} gap(s) measured",
+            if vfr.is_vfr { "YES" } else { "no" },
+            vfr.median_gap.to_seconds_f64() * 1000.0,
+            vfr.max_deviation.to_seconds_f64() * 1000.0,
+            vfr.samples
+        );
+        if vfr.samples == 0 {
+            println!("  too few frames to measure. The flag says nothing here");
+        }
+    }
+    worst
+}
+
+/// Composite the demo project into a file, with no window.
+///
+/// 🔴 **This is the one path in the app that produces an artifact nobody can
+/// check on screen.** It prints the numbers a person needs to judge it: the size,
+/// the rate, the encoder, the frame count, and how many of those frames were
+/// black. A silent success here can be ten seconds of black.
+///
+/// 🔑 **`path` is the BASE, never the output.** `vedit_render::output_name` adds
+/// the aspect, so `--export exports/cut.mp4 --aspect both` writes
+/// `cut-16x9.mp4` and `cut-9x16.mp4`. One rule for one run and for two.
+///
+/// Returns the process exit code.
+fn run_the_export(
+    path: &std::path::Path,
+    aspects: &[vedit_core::Aspect],
+    seconds: Option<Ticks>,
+    encoder: Option<vedit_render::Encoder>,
+    fps: Option<Rational>,
+    cut_on_start: bool,
+    repeat: usize,
+) -> i32 {
+    let probed: Vec<vedit_media::MediaInfo> = media_sources()
+        .iter()
+        .filter_map(|path| match vedit_media::probe(path) {
+            Ok(info) => Some(info),
+            Err(error) => {
+                eprintln!("cannot read {}: {error}", path.display());
+                None
+            }
+        })
+        .collect();
+    let (mut document, status) = demo_project(&probed, repeat);
+    println!("{status}");
+    if cut_on_start {
+        let at = document.duration();
+        let at = Ticks(at.0 / 2);
+        if let Some((clip, _)) = preview::clip_under(&document, at) {
+            let id = clip.id();
+            let _ = document.apply(Cmd::SplitClip { clip: id, at });
+        }
+    }
+
+    let compositor = match vedit_render::Compositor::new() {
+        Ok(compositor) => compositor,
+        Err(error) => {
+            eprintln!("the export cannot open a GPU: {error}");
+            return 1;
+        }
+    };
+    println!("gpu: {}", compositor.adapter());
+
+    let encoder = encoder.unwrap_or_else(vedit_render::Encoder::preferred);
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        eprintln!("cannot make {}: {error}", parent.display());
+        return 1;
+    }
+
+    // 🔴 ONE document, every aspect. The loop never touches the project, so the
+    // second file cannot read an edit the first one did not. That is the whole
+    // promise of the sprint, and it is a `&` and not a `&mut`.
+    let mut worst = 0;
+    for aspect in aspects {
+        let output = vedit_render::output_name(path, *aspect);
+        let mut settings =
+            vedit_render::ExportSettings::new(&document, *aspect, encoder, output.clone());
+        if let Some(limit) = seconds {
+            settings = settings.limited_to(limit);
+        }
+        // The rate the user asked for, or the grid the project edits on.
+        if let Some(rate) = fps {
+            settings.fps = rate;
+        }
+        println!(
+            "export: {}x{} at {} with {} -> {}",
+            settings.size.0,
+            settings.size.1,
+            settings.fps,
+            settings.encoder,
+            output.display()
+        );
+
+        let started = std::time::Instant::now();
+        let mut last = 0_u64;
+        let report =
+            vedit_render::export_document(&document, &compositor, &settings, |done, total| {
+                // One line every 30 frames. A line per frame drowns the numbers
+                // that matter at the end.
+                if done - last >= 30 || done == total {
+                    last = done;
+                    print!("\r  {done}/{total} frames");
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                }
+            });
+        println!();
+
+        match report {
+            Ok(report) => {
+                let sound = report.sound.as_ref().map_or_else(
+                    || "SILENT".to_owned(),
+                    |sound| {
+                        format!(
+                            "{} span(s) at {} Hz",
+                            sound.spans + sound.silent_sources,
+                            sound.rate
+                        )
+                    },
+                );
+                println!(
+                    "wrote {} · {} frame(s) · {} black · sound: {sound} · {:.1} s · {}",
+                    report.path.display(),
+                    report.frames,
+                    report.black_frames,
+                    started.elapsed().as_secs_f32(),
+                    report.encoder
+                );
+                if report.black_frames == report.frames {
+                    eprintln!(
+                        "WARNING: every frame is black. The file plays and shows nothing. \
+                         Check that media/ holds the sources the timeline names"
+                    );
+                    worst = 1;
+                }
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                worst = 1;
+            }
+        }
+    }
+    worst
 }
 
 /// Write a captured frame to a PNG.
@@ -143,6 +496,20 @@ struct Editor {
     fitted: bool,
     /// The picture panel.
     preview: Preview,
+    /// Play, pause and stop.
+    transport: Transport,
+    /// Whether this run must press play by itself.
+    play_on_start: bool,
+    /// Whether it pressed it already.
+    play_started: bool,
+    /// The export panel and the job it watches.
+    export: ExportPanel,
+    /// Whether this run must press the export button by itself.
+    export_now: bool,
+    /// Whether it pressed it already.
+    export_started: bool,
+    /// What every source of the project IS. The export panel reads the sizes.
+    probed: Vec<vedit_media::MediaInfo>,
     /// The longest piece of WORK this window did in one redraw.
     ///
     /// 🔴 **It measures the time inside `update`, and nothing else.**
@@ -160,13 +527,35 @@ struct Editor {
     asked_for_the_shot: bool,
 }
 
+/// What one launch of the window was asked to do.
+///
+/// 🔑 **One struct, not eight arguments.** Every flag here exists to let a
+/// headless run take the same path a person takes: press play, press export,
+/// press the shutter. A list of eight positional booleans is where the wrong one
+/// gets passed and nobody notices.
+struct Startup {
+    shot: Option<std::path::PathBuf>,
+    playhead: Ticks,
+    matrix: Option<ColourMatrix>,
+    cut: bool,
+    play: bool,
+    repeat: usize,
+    show_export: bool,
+    export_now: Option<(std::path::PathBuf, Option<i64>)>,
+}
+
 impl Editor {
-    fn new(
-        shot: Option<std::path::PathBuf>,
-        playhead: Ticks,
-        matrix: Option<ColourMatrix>,
-        cut_on_start: bool,
-    ) -> Self {
+    fn new(startup: Startup) -> Self {
+        let Startup {
+            shot,
+            playhead,
+            matrix,
+            cut: cut_on_start,
+            play: play_on_start,
+            repeat,
+            show_export,
+            export_now,
+        } = startup;
         // Probe once, here. Every later reader takes the answer from this list,
         // so no probe ever runs on the UI thread.
         let probed: Vec<vedit_media::MediaInfo> = media_sources()
@@ -179,7 +568,9 @@ impl Editor {
                 }
             })
             .collect();
-        let (document, status) = demo_project(&probed);
+        let (document, status) = demo_project(&probed, repeat);
+        // The scrub steps on the project grid, not on what a file declares.
+        let grid = document.timebase();
         let mut view = TimelineView::default();
         view.set_playhead(playhead);
         let mut editor = Self {
@@ -193,8 +584,23 @@ impl Editor {
             worst_frame_ms: 0.0,
             redraws: 0,
             asked_for_the_shot: false,
+            transport: Transport::default(),
+            play_on_start,
+            play_started: false,
+            export: {
+                let mut panel = ExportPanel::default();
+                panel.open = show_export;
+                if let Some((base, limit)) = export_now.clone() {
+                    panel.set_base(base);
+                    panel.set_limit(limit);
+                }
+                panel
+            },
+            export_now: export_now.is_some(),
+            export_started: false,
+            probed: probed.clone(),
             preview: {
-                let mut preview = Preview::new(probed, colour_bars());
+                let mut preview = Preview::new(probed, colour_bars(), grid);
                 preview.force(matrix);
                 preview
             },
@@ -232,6 +638,57 @@ impl Editor {
             }
             Err(error) => self.status = error.to_string(),
         }
+    }
+
+    /// Move the playhead while the transport runs.
+    ///
+    /// 🔴 **It asks the transport where the playhead IS, and never adds a step.**
+    /// The transport measures from the moment play started, so the clock cannot
+    /// drift however slow or fast the window redraws.
+    fn run_the_transport(&mut self, ctx: &egui::Context) {
+        let duration = self.document.duration();
+        let Some(at) = self.transport.position(duration) else {
+            return;
+        };
+        self.view.set_playhead(at);
+        if transport::Transport::reached_the_end(at, duration) {
+            // The end is a pause, not a stop. A stop would throw the user back to
+            // where they pressed play, and they just watched to the end on purpose.
+            self.transport.pause();
+            self.status = format!("end of the timeline at {}", label_of(duration));
+            return;
+        }
+        // Nothing else wakes the window while it plays.
+        ctx.request_repaint();
+    }
+
+    /// Play, or hold.
+    fn toggle_play(&mut self) {
+        if self.transport.is_playing() {
+            self.transport.pause();
+            self.status = format!("paused at {}", label_of(self.view.playhead()));
+            return;
+        }
+        // Playing from the end starts again from the beginning, or the button
+        // would do nothing at all.
+        let at = if transport::Transport::reached_the_end(
+            self.view.playhead(),
+            self.document.duration(),
+        ) {
+            Ticks::ZERO
+        } else {
+            self.view.playhead()
+        };
+        self.view.set_playhead(at);
+        self.transport.play(at);
+        self.status = format!("playing from {}", label_of(at));
+    }
+
+    /// Halt, and go back to where play began.
+    fn stop_playing(&mut self) {
+        let back = self.transport.stop();
+        self.view.set_playhead(back);
+        self.status = format!("stopped at {}", label_of(back));
     }
 
     /// Undo one step, through the same `apply` as everything else.
@@ -283,8 +740,21 @@ impl Editor {
         // cache, which is true and useless. It gives up after 400 redraws so a
         // broken source still produces a capture of the fault.
         let settled = self.frames > 3 && (self.preview.has_picture() || self.frames > 400);
+        // 🔴 And wait for the export too, when this run presses the button.
+        // A capture taken mid job shows a progress bar and proves nothing about
+        // the file the job writes.
+        let exported = !self.export_now || (self.export_started && !self.export.is_busy());
+        // And wait for the clock to have RUN, when this run presses play. A
+        // capture taken on the first frame shows a playhead that has not moved.
+        let played = !self.play_on_start || self.view.playhead().0 >= Ticks::SECOND.0;
+        let settled = settled && exported && played;
         if settled && !self.asked_for_the_shot {
             self.asked_for_the_shot = true;
+            // Say on the terminal what the panel says on screen. A capture is
+            // read by an eye; this line is read by a script.
+            for (line, ok) in self.export.lines() {
+                println!("panel: {}{line}", if *ok { "" } else { "FAILED · " });
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         }
         let captured = ctx.input(|i| {
@@ -364,7 +834,7 @@ fn colour_bars() -> Option<vedit_media::MediaInfo> {
 ///
 /// It uses the real files in `media` when there are any. **A timeline of made up
 /// names cannot show a picture**, and the picture is the point of this task.
-fn demo_project(sources: &[vedit_media::MediaInfo]) -> (Document, String) {
+fn demo_project(sources: &[vedit_media::MediaInfo], repeat: usize) -> (Document, String) {
     let mut doc = Document::new(Rational::FPS_30);
     let report = |result: Result<_, vedit_core::EditError>| {
         if let Err(error) = result {
@@ -401,15 +871,17 @@ fn demo_project(sources: &[vedit_media::MediaInfo]) -> (Document, String) {
     }
 
     let mut at = Ticks::ZERO;
-    for info in sources.iter().take(6) {
-        report(doc.apply(Cmd::AddClip {
-            track: video,
-            source: info.path.clone(),
-            at,
-            source_in: Ticks::ZERO,
-            source_out: info.duration,
-        }));
-        at += info.duration;
+    for _ in 0..repeat.max(1) {
+        for info in sources.iter().take(6) {
+            report(doc.apply(Cmd::AddClip {
+                track: video,
+                source: info.path.clone(),
+                at,
+                source_in: Ticks::ZERO,
+                source_out: info.duration,
+            }));
+            at += info.duration;
+        }
     }
 
     report(doc.apply(Cmd::AddText {
@@ -433,17 +905,54 @@ impl eframe::App for Editor {
         let started = std::time::Instant::now();
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                // 🔑 The transport goes FIRST in the row, where a person looks
+                // for it. `TASK-0701`.
+                let playing = self.transport.is_playing();
+                if ui
+                    .button(if playing { "Pause" } else { "Play" })
+                    .on_hover_text("space")
+                    .clicked()
+                {
+                    self.toggle_play();
+                }
+                if ui.button("Stop").clicked() {
+                    self.stop_playing();
+                }
+                ui.separator();
                 ui.strong(format!("playhead {}", label_of(self.view.playhead())));
                 ui.separator();
                 ui.label(format!("duration {}", label_of(self.document.duration())));
                 ui.separator();
-                ui.label(format!("left edge {}", label_of(self.view.scroll())));
+                // 🔴 These two are diagnostics, and they are SHORT on purpose.
+                // Measured with a capture on 2026-08-17: the full words plus the
+                // transport pushed the row past 1280 pixels and printed on top
+                // of "colour guessed". The ruler already shows the left edge, so
+                // the long form paid for nothing.
+                ui.label(format!("<{}", label_of(self.view.scroll())));
                 ui.separator();
-                ui.label(format!("{} ticks per pixel", self.view.ticks_per_pixel()));
+                ui.label(format!("{} t/px", self.view.ticks_per_pixel()));
                 ui.separator();
-                ui.label(format!("undo depth {}", self.history.depth()));
+                ui.label(format!("undo {}", self.history.depth()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label("S cuts · ctrl+Z undo · wheel zooms · shift+wheel or middle drag pans · 6 / 7 / 0 matrix");
+                    // 🔴 The button lives in the RIGHT group, at the far edge.
+                    // Measured on 2026-08-17 with a capture: drawn in the left
+                    // group it pushed the row past 1280 pixels and printed on
+                    // top of "colour guessed". Two labels in one place read as
+                    // one broken label, and a capture is the only way to see it.
+                    let label = if self.export.is_busy() {
+                        "Export…"
+                    } else {
+                        "Export"
+                    };
+                    if ui.selectable_label(self.export.open, label).clicked() {
+                        self.export.open = !self.export.open;
+                    }
+                    ui.separator();
+                    // The matrix keys are printed under the preview, next to the
+                    // picture they change. Once is enough.
+                    ui.label(
+                        "S cuts · ctrl+Z undo · wheel zooms · shift+wheel or middle drag pans",
+                    );
                     ui.separator();
                     let source = self.preview.source().map_or_else(
                         || "no source".to_owned(),
@@ -475,6 +984,17 @@ impl eframe::App for Editor {
 
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                // 🔑 Paused and stopped look the same on a Play button, and they
+                // are not the same: stop returns the playhead, pause does not.
+                let (word, tint) = match self.transport.state() {
+                    transport::State::Playing => {
+                        ("playing", egui::Color32::from_rgb(120, 190, 130))
+                    }
+                    transport::State::Paused => ("paused", egui::Color32::from_rgb(240, 190, 90)),
+                    transport::State::Stopped => ("stopped", egui::Color32::from_gray(140)),
+                };
+                ui.colored_label(tint, word);
+                ui.separator();
                 ui.label(&self.status);
                 if let Some(cache) = self.preview.cache() {
                     ui.separator();
@@ -515,7 +1035,7 @@ impl eframe::App for Editor {
         // 6 and 7 force a colour matrix, 0 goes back to what the file says.
         // A user who can flip between them sees in one second what a paragraph
         // of documentation cannot explain.
-        let (cut, undo, redo) = ctx.input(|i| {
+        let (cut, undo, redo, toggle, rewind) = ctx.input(|i| {
             if i.key_pressed(egui::Key::Num6) {
                 self.preview.force(Some(ColourMatrix::Bt601));
             } else if i.key_pressed(egui::Key::Num7) {
@@ -531,6 +1051,9 @@ impl eframe::App for Editor {
                 control
                     && (i.key_pressed(egui::Key::Y)
                         || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
+                // Space is play and pause in every editor the user has met too.
+                i.key_pressed(egui::Key::Space),
+                i.key_pressed(egui::Key::Home),
             )
         });
         if cut {
@@ -542,8 +1065,41 @@ impl eframe::App for Editor {
         if redo {
             self.step_forward();
         }
+        if self.play_on_start && !self.play_started && self.frames > 3 {
+            self.play_started = true;
+            self.toggle_play();
+        }
+        if toggle {
+            self.toggle_play();
+        }
+        if rewind {
+            self.transport.stop();
+            self.view.set_playhead(Ticks::ZERO);
+        }
+        self.run_the_transport(ctx);
         self.preview
             .refresh(ctx, &self.document, self.view.playhead());
+
+        // The worker runs on its own thread, so nothing wakes the window on its
+        // own. Ask for a redraw while a job is out, and the bar moves.
+        if self.export.poll() || self.export.is_busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        // `--export-now` presses the button once, on the first settled redraw.
+        if self.export_now && !self.export_started && self.frames > 3 {
+            self.export_started = true;
+            self.export.start_now(&self.document);
+            ctx.request_repaint();
+        }
+        if self.export.open {
+            let (document, probed) = (&self.document, &self.probed);
+            egui::SidePanel::right("export")
+                .default_width(340.0)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .show(ui, |ui| self.export.draw(ui, document, probed));
+                });
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| self.preview.draw(ui));
 

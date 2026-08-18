@@ -15,7 +15,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use vedit_core::{TICKS_PER_SECOND, Ticks};
+use vedit_core::{Rational, TICKS_PER_SECOND, Ticks};
 
 use crate::probe::MediaInfo;
 
@@ -265,6 +265,10 @@ pub fn decode_frame_as(
 /// itself accounts for most of it. Asking for a run spreads that cost over every
 /// frame in the run, which is what makes a scrub possible at all.
 ///
+/// `grid` is the rate the CALLER renders at, and ffmpeg converts to it. That is
+/// decision `D2`: the file is never touched, and the read is what gets
+/// normalised. A variable source and a constant one come back the same way.
+///
 /// The run stops early with whatever came back when the file ends inside it.
 ///
 /// # Errors
@@ -276,13 +280,29 @@ pub fn decode_run(
     from: Ticks,
     count: u32,
     colour: ColourInterpretation,
+    grid: Rational,
 ) -> Result<Vec<Frame>, DecodeError> {
     let one = frame_bytes(info.width, info.height);
     if one == 0 || count == 0 {
         return Ok(Vec::new());
     }
+    let step = Ticks::from_frame(1, grid);
+    if step.0 <= 0 {
+        return Ok(Vec::new());
+    }
+    // 🔴 Align the read to the grid BEFORE seeking. `-ss` shifts the output to
+    // zero, so the `fps` filter builds its grid from wherever we landed. An
+    // unaligned seek puts every run on its own phase, and two runs of the same
+    // clip would disagree about where a frame sits.
+    let from = align_to_grid(from, grid);
+
+    // 🔑 `D2` in one filter: ffmpeg hands back a CONSTANT grid, whatever the
+    // file does. A variable source stops being the caller's problem, and the
+    // stamping below stops being a guess.
     let filter = format!(
-        "scale=in_color_matrix={}:in_range={}:out_range=full",
+        "fps={}/{},scale=in_color_matrix={}:in_range={}:out_range=full",
+        grid.num,
+        grid.den,
         colour.matrix.as_ffmpeg(),
         colour.range.as_ffmpeg()
     );
@@ -306,9 +326,8 @@ pub fn decode_run(
         });
     }
 
-    // One frame of the source, in ticks. It comes from the declared rate, which
-    // the probe already checked against the real spacing.
-    let step = Ticks::from_frame(1, info.declared_frame_rate);
+    // The frames come back on the grid we asked for, so this is exact and not a
+    // reading of anything the file declares.
     let whole = output.stdout.len() / one;
     let mut frames = Vec::with_capacity(whole);
     for index in 0..whole {
@@ -322,6 +341,19 @@ pub fn decode_run(
         });
     }
     Ok(frames)
+}
+
+/// The grid position at or before a tick.
+///
+/// It floors instead of rounding. A read that started half a frame late would
+/// hand back the NEXT frame under the same stamp.
+#[must_use]
+pub fn align_to_grid(at: Ticks, grid: Rational) -> Ticks {
+    if at.0 <= 0 || grid.num <= 0 || grid.den <= 0 {
+        return Ticks::ZERO;
+    }
+    let index = (at.0 as i128 * grid.num as i128) / (TICKS_PER_SECOND as i128 * grid.den as i128);
+    Ticks::from_frame(i64::try_from(index).unwrap_or(0), grid)
 }
 
 /// How many bytes one RGBA frame needs.
@@ -398,6 +430,7 @@ mod tests {
             duration: Ticks::from_secs(10),
             video_duration: Ticks::from_secs(10),
             declared_frame_rate: Rational::FPS_30,
+            rotation: 0,
             average_frame_rate: Rational::FPS_30,
             width: 1920,
             height: 1080,

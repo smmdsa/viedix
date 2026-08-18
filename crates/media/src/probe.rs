@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
-use vedit_core::{Rational, Ticks};
+use vedit_core::{Rational, TICKS_PER_SECOND, Ticks};
 
 /// How many seconds of packets the VFR measurement reads.
 ///
@@ -64,10 +64,23 @@ pub struct MediaInfo {
     pub declared_frame_rate: Rational,
     /// The average rate the container reports.
     pub average_frame_rate: Rational,
-    /// Width in pixels.
+    /// Width in pixels, **as a decode hands it back**.
+    ///
+    /// 🔴 **This is the DISPLAY width, not the coded one, and the difference is a
+    /// silent corruption.** Measured on 2026-08-17 against `media/video-4.mp4`, a
+    /// phone capture: `ffprobe` reports 1920x1080 and `ffmpeg` decodes 1080x1920,
+    /// because the file carries a display matrix of -90 degrees and the decoder
+    /// applies it. **The two shapes hold the same number of bytes**, so every
+    /// length check passes and the picture reads with the wrong stride. See
+    /// [`MediaInfo::rotation`].
     pub width: u32,
-    /// Height in pixels.
+    /// Height in pixels, as a decode hands it back. See [`MediaInfo::width`].
     pub height: u32,
+    /// The turn the container asks for, in degrees, clockwise.
+    ///
+    /// A phone held upright writes `-90`. The decoder applies it on its own, so
+    /// this field is here to be REPORTED, never to be applied a second time.
+    pub rotation: i32,
     /// The pixel format, such as `yuv420p`.
     pub pixel_format: String,
     /// The colour matrix, such as `bt709`. Absent when the file declares none.
@@ -80,6 +93,46 @@ pub struct MediaInfo {
     pub sample_rate: Option<u32>,
     /// What the timestamps say about the spacing of the frames.
     pub vfr: VfrReport,
+}
+
+impl MediaInfo {
+    /// The real time between two frames, MEASURED and never declared.
+    ///
+    /// 🔴 **`declared_frame_rate` is the field that lies.** Measured on
+    /// 2026-08-17 against `media/video-4.mp4`, a phone capture: the container
+    /// declares `90000/1`, which is ninety thousand frames a second. Every site
+    /// that believed it computed a step of one tick, and the export of that one
+    /// file cost twenty times what a constant file costs.
+    ///
+    /// This returns the middle gap the probe measured. When the file holds too
+    /// few frames to measure, it falls back to the declared rate, and it refuses
+    /// a declared rate above 1000 fps, which no camera produces.
+    #[must_use]
+    pub fn frame_step(&self) -> Ticks {
+        if self.vfr.samples > 0 && self.vfr.median_gap.0 > 0 {
+            return self.vfr.median_gap;
+        }
+        let declared = Ticks::from_frame(1, self.declared_frame_rate);
+        // 90 ticks is one millisecond. A step under that is not a frame rate.
+        if declared.0 >= 90 {
+            declared
+        } else {
+            Ticks::from_frame(1, Rational::FPS_30)
+        }
+    }
+
+    /// The rate a render grid takes when it follows this file.
+    ///
+    /// It is the inverse of [`MediaInfo::frame_step`], rounded to the nearest
+    /// whole frame per second. `D2` uses it to pick the timebase of a project.
+    #[must_use]
+    pub fn measured_frame_rate(&self) -> Rational {
+        let step = self.frame_step();
+        if step.0 <= 0 {
+            return Rational::FPS_30;
+        }
+        Rational::of((TICKS_PER_SECOND + step.0 / 2) / step.0, 1)
+    }
 }
 
 /// What the packet timestamps say about the spacing of the frames.
@@ -199,6 +252,15 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo, ProbeError> {
 
     let vfr = measure_frame_spacing(path, time_base)?;
 
+    // 🔴 A quarter turn swaps the shape, and NOTHING ELSE CATCHES IT. The two
+    // shapes hold the same bytes, so a length check cannot tell them apart.
+    let rotation = rotation_of(video);
+    let display = display_size(
+        video.width.unwrap_or(0),
+        video.height.unwrap_or(0),
+        rotation,
+    );
+
     Ok(MediaInfo {
         path: path.to_path_buf(),
         duration,
@@ -207,8 +269,10 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo, ProbeError> {
             .unwrap_or(Rational::FPS_30),
         average_frame_rate: parse_rational(video.avg_frame_rate.as_deref())
             .unwrap_or(Rational::FPS_30),
-        width: video.width.unwrap_or(0),
-        height: video.height.unwrap_or(0),
+        // 🔴 The display matrix decides the shape, not the coded size.
+        width: display.0,
+        height: display.1,
+        rotation,
         pixel_format: video
             .pix_fmt
             .clone()
@@ -288,6 +352,40 @@ pub fn analyse_timestamps(stamps: &[i64], time_base: Rational) -> VfrReport {
 fn to_ticks(units: i64, time_base: Rational) -> Ticks {
     Rational::new(units.saturating_mul(time_base.num), time_base.den)
         .map_or(Ticks::ZERO, Ticks::from_seconds)
+}
+
+/// The turn a stream asks for, in whole degrees, clockwise, normalised to
+/// 0, 90, 180 or 270.
+///
+/// `ffprobe` reports `-90` for a phone held upright, which is 270 clockwise.
+fn rotation_of(video: &FfprobeStream) -> i32 {
+    let raw = video
+        .side_data_list
+        .iter()
+        .find_map(|side| side.rotation)
+        .unwrap_or(0.0);
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "a rotation is a small whole number of degrees"
+    )]
+    let degrees = raw.round() as i32;
+    degrees.rem_euclid(360)
+}
+
+/// The shape a DECODE hands back, after the container's turn is applied.
+///
+/// 🔴 **A quarter turn swaps width and height, and the byte count does not
+/// change.** 1920x1080 and 1080x1920 both hold 8294400 bytes of RGBA. Measured on
+/// 2026-08-17: `media/video-4.mp4` reports 1920x1080 and decodes 1080x1920, and
+/// the preview drew the picture as diagonal streaks. Every length check in this
+/// build passed while it happened.
+#[must_use]
+fn display_size(width: u32, height: u32, rotation: i32) -> (u32, u32) {
+    if matches!(rotation.rem_euclid(360), 90 | 270) {
+        (height, width)
+    } else {
+        (width, height)
+    }
 }
 
 /// Read `30000/1001` or `30` into a ratio.
@@ -413,6 +511,15 @@ struct FfprobeStream {
     color_space: Option<String>,
     color_range: Option<String>,
     sample_rate: Option<String>,
+    #[serde(default)]
+    side_data_list: Vec<FfprobeSideData>,
+}
+
+/// One block of side data. We read the display matrix and nothing else.
+#[derive(Deserialize)]
+struct FfprobeSideData {
+    /// Degrees, clockwise, as ffprobe reports them. `-90` is a phone held upright.
+    rotation: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -429,6 +536,30 @@ struct FfprobePacket {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 🔴 A quarter turn swaps the shape, and the byte count does not change.
+    ///
+    /// This is the check that the sizes alone could never make. Measured on
+    /// 2026-08-17: `media/video-4.mp4` reports 1920x1080 and decodes 1080x1920.
+    #[test]
+    fn a_quarter_turn_swaps_the_shape_and_keeps_the_bytes() {
+        for turn in [90_i32, 270, -90, -270] {
+            assert_eq!(
+                display_size(1920, 1080, turn.rem_euclid(360)),
+                (1080, 1920),
+                "{turn} degrees must swap the shape"
+            );
+        }
+        // The trap in one line: the two shapes weigh the same.
+        assert_eq!(1920 * 1080 * 4, 1080 * 1920 * 4);
+    }
+
+    #[test]
+    fn a_half_turn_and_no_turn_keep_the_shape() {
+        for turn in [0_i32, 180, 360, -180] {
+            assert_eq!(display_size(1920, 1080, turn.rem_euclid(360)), (1920, 1080));
+        }
+    }
 
     /// The time base of a plain 29.97 file, as ffprobe reports it.
     const TB_29_97: Rational = Rational::of(1, 30_000);

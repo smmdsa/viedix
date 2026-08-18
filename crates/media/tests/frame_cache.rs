@@ -46,6 +46,8 @@ fn a_cache(byte_cap: usize) -> FrameCache {
             declared: true,
         },
         byte_cap,
+        // The fixture is a plain 30 fps file, and the grid follows it.
+        vedit_core::Rational::FPS_30,
     )
 }
 

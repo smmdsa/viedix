@@ -10,7 +10,8 @@
 //! of the composite that can be proved, so it is separated from the part that can
 //! only be looked at.
 
-use vedit_core::{Aspect, Clip, Document, FitMode, Ticks, TrackKind, Transform};
+use vedit_core::{Aspect, Clip, ClipSource, Document, FitMode, Ticks, TrackKind, Transform};
+use vedit_media::AudioSpan;
 
 /// The pixel size the export writes for an aspect.
 ///
@@ -124,6 +125,37 @@ pub fn layers_at(document: &Document, aspect: Aspect, at: Ticks) -> Vec<LayerSpe
         .flat_map(|track| track.clips())
         .filter(|clip| clip.covers(at))
         .filter_map(|clip| build_layer(clip, aspect, at))
+        .collect()
+}
+
+/// Every piece of sound the timeline holds, in the order the tracks sit.
+///
+/// 🔴 **A clip carries its source's sound, whatever track it sits on.** The user
+/// drops a file on the video track and expects to hear it. A rule that only read
+/// `TrackKind::Audio` would export the picture of a clip and drop its voice, and
+/// the file would play without one word of warning.
+///
+/// A text clip carries no source, so it carries no sound. A source with no audio
+/// stream is skipped later, by the renderer that probes it.
+#[must_use]
+pub fn audio_spans(document: &Document) -> Vec<AudioSpan> {
+    document
+        .tracks()
+        .iter()
+        .flat_map(|track| track.clips())
+        .filter_map(|clip| match clip.source() {
+            ClipSource::Media {
+                path,
+                source_in,
+                source_out,
+            } => Some(AudioSpan {
+                source: path.clone(),
+                source_in: *source_in,
+                source_out: *source_out,
+                at: clip.start(),
+            }),
+            ClipSource::Text { .. } => None,
+        })
         .collect()
 }
 

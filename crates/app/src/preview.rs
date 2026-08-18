@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use eframe::egui;
-use vedit_core::{Clip, Document, Ticks, TrackKind};
+use vedit_core::{Clip, Document, Rational, Ticks, TrackKind};
 use vedit_media::{
     ColourInterpretation, ColourMatrix, DEFAULT_BYTE_CAP, FrameCache, MediaInfo, decode_frame_as,
 };
@@ -75,14 +75,17 @@ pub struct Preview {
 
 impl Preview {
     /// Build a panel over every source of the project, and a bar reference.
-    pub fn new(sources: Vec<MediaInfo>, bars: Option<MediaInfo>) -> Self {
+    ///
+    /// 🔑 **`grid` is the rate the scrub steps on**, and every cache decodes to
+    /// it. Decision `D2`: the grid comes from the project, never from the file.
+    pub fn new(sources: Vec<MediaInfo>, bars: Option<MediaInfo>, grid: Rational) -> Self {
         let mut by_path = HashMap::new();
         let mut caches = HashMap::new();
         for info in sources {
             let colour = vedit_media::interpret_colour(&info);
             caches.insert(
                 info.path.clone(),
-                FrameCache::new(info.clone(), colour, DEFAULT_BYTE_CAP),
+                FrameCache::new(info.clone(), colour, DEFAULT_BYTE_CAP, grid),
             );
             by_path.insert(info.path.clone(), info);
         }

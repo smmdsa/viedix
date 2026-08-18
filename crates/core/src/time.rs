@@ -56,6 +56,8 @@ impl Rational {
     pub const FPS_25: Self = Self::of(25, 1);
     /// 30 frames per second.
     pub const FPS_30: Self = Self::of(30, 1);
+    /// 50 frames per second. PAL, doubled.
+    pub const FPS_50: Self = Self::of(50, 1);
     /// 60 frames per second.
     pub const FPS_60: Self = Self::of(60, 1);
     /// 23.976 frames per second. One frame is 3753.75 ticks, and it rounds.

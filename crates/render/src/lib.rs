@@ -16,9 +16,17 @@
 //!
 //! `TASK-0301` adds the composite. The arithmetic lives in [`layout`], which any
 //! machine can test, and the drawing lives next to it.
+//!
+//! `TASK-0302` adds [`export`], which takes the composited frames out of the
+//! process and into `ffmpeg`. That is the seam the whole sprint exists to test.
 
 pub mod compositor;
+pub mod export;
 pub mod layout;
 
 pub use compositor::{Canvas, ComposeError, Compositor, Layer};
-pub use layout::{LayerSpec, Placement, layers_at, place, preset_for};
+pub use export::{
+    EXPORT_RATES, Encoder, ExportError, ExportReport, ExportSettings, export_document, frame_count,
+    output_name, parse_rate, tag_of,
+};
+pub use layout::{LayerSpec, Placement, audio_spans, layers_at, place, preset_for};

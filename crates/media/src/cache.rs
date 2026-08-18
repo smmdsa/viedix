@@ -80,17 +80,24 @@ pub struct FrameCache {
 }
 
 impl FrameCache {
-    /// Start a cache and its worker over one file.
+    /// Start a cache and its worker over one file, on a render grid.
     #[must_use]
-    pub fn new(info: MediaInfo, colour: ColourInterpretation, byte_cap: usize) -> Self {
+    pub fn new(
+        info: MediaInfo,
+        colour: ColourInterpretation,
+        byte_cap: usize,
+        grid: Rational,
+    ) -> Self {
         let (requests, request_rx) = channel::<Request>();
         let (result_tx, results) = channel::<Result<Vec<Frame>, String>>();
-        let fps = info.declared_frame_rate;
+        // 🔴 The grid comes from the CALLER, never from the file. `D2`: the
+        // declared rate lies, and a phone capture declared 90000 fps.
+        let fps = grid;
         let frame_size = frame_bytes(info.width, info.height);
 
         let worker = std::thread::Builder::new()
             .name("vedit-decode".to_owned())
-            .spawn(move || worker_loop(&info, &request_rx, &result_tx))
+            .spawn(move || worker_loop(&info, &request_rx, &result_tx, grid))
             .ok();
 
         Self {
@@ -304,6 +311,7 @@ fn worker_loop(
     info: &MediaInfo,
     requests: &Receiver<Request>,
     results: &Sender<Result<Vec<Frame>, String>>,
+    grid: Rational,
 ) {
     while let Ok(first) = requests.recv() {
         // 🔴 Drain the queue and keep the last one. A drag fires a request per
@@ -313,7 +321,7 @@ fn worker_loop(
             request = newer;
         }
 
-        let answer = decode_run(info, request.from, request.count, request.colour)
+        let answer = decode_run(info, request.from, request.count, request.colour, grid)
             .map_err(|error| error.to_string());
         if results.send(answer).is_err() {
             return;
