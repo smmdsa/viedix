@@ -82,6 +82,62 @@ and no shear, which is what the row padding would have broken.
 written yet. `TASK-0302` owns the encoder, and the export is a different artifact
 from a canvas.
 
+### 2026-08-17 · `TASK-0302` · the first file out of the process
+
+> "el export del video se ve bien, lo que no tiene el video exportado es sonido,
+> sonido que si tiene el video-2.mp4 usado desde media directory"
+
+**Artifact checked: `exports/task-0302-16x9.mp4`**, 10 s, 1920x1080, NVENC, played
+by the user.
+
+🔑 **The user reported the silence as a fault and it was the specification.**
+`TASK-0302` carries `-an` on purpose and says so in its `Not covered`. The report
+was right about the file and the task was right about the scope, and the two facts
+do not conflict. `TASK-0304` closed the gap the same day.
+
+| checked by a machine | value |
+|---|---|
+| frames in against frames out | 300 and 300 |
+| colour tags | `bt709` on all four fields, `tv`, `yuv420p` |
+| NVENC against x264 | 6,7 s and 8,0 s for the same ten seconds |
+
+### 2026-08-17 · `TASK-0303` · one project, two files
+
+> "vistos ambos videos en pc y teléfono ambos correctos"
+
+**Artifacts checked: BOTH files.** `exports/task-0303-16x9.mp4` on a monitor and
+`exports/task-0303-9x16.mp4` on a phone, 467 frames each, from one document with no
+edit between them.
+
+**This is the objective of sprint 001, and this verdict is the one that meets it.**
+
+| checked by a machine | value |
+|---|---|
+| the cut, same frame in both | frame 30 in both, on a red and green fixture |
+| black frames | 0 in both |
+| what 9:16 costs the user's material | `video-2.mp4` crops 5% wide and **70% tall** |
+
+📌 **That 70% is why the user asked for the two camera layout the same day.** It is
+the number that turned a preference into a specification. See `EP-05`.
+
+### 2026-08-17 · `TASK-0304` · the sound, and the sync
+
+> "el video export esta perfecto"
+
+**Artifact checked: a 2:20 export with sound, watched end to end.** The length was
+built on purpose with `--repeat`: a sync fault of two frames is invisible in the
+first second and obvious after two minutes, and `media/` holds fifteen seconds.
+
+| checked by a machine | value |
+|---|---|
+| audio spans | 18 at 48 kHz stereo |
+| volume against the source | mean −32,4 dB against −30,4 dB |
+| the picture | **not re encoded**. `-c:v copy` |
+| container lengths | video 140,366667 s, audio 140,400000 s |
+
+⚠️ **Those 33 ms are one frame and they are NOT drift.** AAC pads its last block
+with silence, at the end. Both streams report `start_time=0.000000`.
+
 ## Out of scope
 
 - No NVENC in process. `D3` can pick NVENC through the CLI; the in-process encoder

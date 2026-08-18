@@ -149,16 +149,29 @@ skips the rest with the reason.
 | sprint | title | status | epics | source |
 |---|---|---|---|---|
 | `sprint-001` | Cut one clip and export it twice | 🟢 active | 3 | `CLAUDE.md` |
+| `sprint-002` | One source, two cameras, and movement | 🟢 active | 3 | the user, 2026-08-17 |
 
-### What comes after sprint 001
+### 🔴 Two sprints run at once, and that is on purpose
 
-The plan in `CLAUDE.md` holds three stages. Sprint 001 takes the first one. Text
-with `glyphon`, keyframes with curves, and the MCP server wait for sprint 002.
+**The board computes across every sprint.** `next` walks the whole tree, so a sprint
+that waits on the user does not stop the one that does not.
 
-**The shape of sprint 002 depends on decision `D1`**, which asks whether the engine
-is our own `wgpu` composite or GStreamer Editing Services. The two answers send
-`media` and `render` to different places. `core` survives both, so sprint 001 starts
-with `core` and buys time for the answer.
+Sprint 001 met its objective on 2026-08-17 and **two tasks stay open in it, both
+`owner: user`**. Holding sprint 002 shut until a person installs a driver and
+records a clip would buy nothing and cost every hour in between.
+
+⚠️ **A sprint closes when its own tasks are done, never because another one
+opened.** Sprint 001 closes on `TASK-0102` and `TASK-0208`.
+
+### What comes after sprint 002
+
+Text with `cosmic-text` and `glyphon`, transitions, and the MCP server.
+
+🔑 **The MCP server goes last, and the reason is structural.** `CLAUDE.md` maps one
+MCP tool onto one `Cmd` variant. Sprint 002 adds a variant for the crop and changes
+the keyframe ones. **A server built before them is a server built twice.**
+
+Text is independent of everything in sprint 002, so moving it costs nothing.
 
 ## What this system does not do
 

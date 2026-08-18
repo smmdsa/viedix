@@ -1,0 +1,98 @@
+---
+id: EP-07
+title: The transport
+sprint: sprint-002
+work: L
+eye: RUN
+---
+
+# EP-07 — THE TRANSPORT
+
+> **Play, pause, stop. The editor can be watched instead of exported.**
+
+## Goal
+
+The playhead runs on its own, at the project rate, and the preview follows it. The
+user watches the edit in the window.
+
+## Why this epic pays for itself faster than any other
+
+**Every `RUN` verdict in this project costs an export today.** The agent writes a
+file, the user opens it in a player, watches, and comes back. Sprint 001 spent four
+verdicts that way.
+
+With a transport, most of those verdicts happen in the window, in the second after
+the change. **The measured bottleneck of this project is the user's eye**, and this
+epic is the one that makes an hour of it go further.
+
+🔑 **It also lowers the cost of `TASK-0603`.** Judging a movement by exporting a
+file and opening it is the slowest way to judge a movement.
+
+## Why it was not in sprint 001
+
+Sprint 001 promised a cut and two files. A transport is not on that path: **a file
+exports the same whether or not a person can play the timeline.** The user asked
+for it on 2026-08-17, after watching the first exports.
+
+## Technical sheet
+
+| item | value |
+|---|---|
+| crates touched | `app` |
+| the clock | wall time, converted to `Ticks` once per redraw |
+| the frames | `FrameCache`, which already decodes a RUN ahead and never blocks |
+| the rate | the project timebase. `D2` made that the grid the cache indexes on |
+| the keys | space plays and pauses. `Home` returns to the start |
+
+🔴 **The UI thread still never decodes.** `crates/app/src/preview.rs` states that
+rule and measured the cost behind it: one frame is about 105 ms and a redraw has
+16. Playback makes the rule harder to keep, not softer.
+
+## The honest limit of this epic
+
+**Playback shows the frames the cache already holds.** A source that decodes slower
+than it plays will drop frames on screen. That is correct for a preview and wrong
+for an export, and `sprints.md` already names the difference:
+
+> Frame timing. The preview drops frames and stays usable. The export must not.
+
+## Tasks
+
+| id | title | work | eye | owner |
+|---|---|---|---|---|
+| `TASK-0701` | Play, pause and stop, with the playhead running | M | RUN | agent |
+| `TASK-0702` | Keep the cache ahead of the playhead | M | RUN | agent |
+
+## Board
+
+Run `node tools/sprint.mjs list --epic EP-07`.
+
+## Verdicts
+
+The user speaks. The agent copies the words and never invents them.
+
+### 2026-08-17 · `TASK-0701` · play, pause and stop
+
+> "perfecto todo funciona tal como es esperado"
+
+**Artifact checked: the running window.** The user pressed play, watched the
+timeline run, and reported it behaves as expected.
+
+**What the capture measured before the verdict:** the playhead reached 0:01 under
+its own clock, the state read `playing`, and the worst work in one redraw was
+**3,4 ms** with four sources in the cache. The limit that makes a preview stutter
+is 33 ms.
+
+⛔ **The verdict does not cover a long play.** `TASK-0702` owns whether the cache
+stays ahead of the playhead across a whole timeline, and dropped frames are named
+as expected behaviour until it lands.
+
+## Out of scope
+
+- **No sound during playback.** The user hears the exported file. In process audio
+  needs `symphonia`, which `TASK-0304` ruled out on purpose and which belongs to
+  the task that brings it in.
+- No playback rate other than 1x. No shuttle, no reverse.
+- No loop and no in and out points.
+- No frame accurate stepping with the arrow keys. That is a scrub, and the scrub
+  already exists.

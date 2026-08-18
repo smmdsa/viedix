@@ -60,6 +60,24 @@ Run `node tools/sprint.mjs list --epic EP-02`.
 
 The user speaks. The agent copies the words and never invents them.
 
+### 2026-08-17 · `TASK-0210` · the phone clip, after the rotation fix
+
+> "confirmo todo se ve bien ahora"
+
+**Artifacts checked: `shots/task-0210-phone-preview.png`** (the window) **and
+`shots/task-0210-phone-export.png`** (a still from the exported file). Both after
+the probe started reporting the display size instead of the coded one.
+
+🔴 **The user found this defect by LOOKING, and no test in this build could have.**
+`media/video-4.mp4` carries a display matrix of -90 degrees: `ffprobe` reports
+1920x1080 and `ffmpeg` decodes 1080x1920. **The two shapes hold the same 8294400
+bytes**, so every length check passed and the picture read with the wrong stride.
+
+⛔ **And the agent had reported "0 black frames" on that file without looking at a
+frame.** The black counter measures that data arrived, not that the data is a
+picture. It is the rule this project has written from the first day, and it was
+broken by the agent, not by the code.
+
 ### 2026-08-16 · `TASK-0203` · the still picture only
 
 > "el shots timeline.png lo veo y lo veo muy bien"

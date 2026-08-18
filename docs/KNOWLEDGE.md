@@ -117,7 +117,21 @@ verdad. Vive en `crates/media/tests/common/mod.rs`.
 🔑 **Un cache con clave incompleta no es un cache: es un verde que sobrevive a su
 propia causa.**
 
-### 🔴 NVENC anda en WSL y NO anda en Windows, en la misma máquina
+### ✅ NVENC ya anda en los dos lados — el driver lo destrabó
+
+**Medido el 2026-08-17 a las 13:27, después de que terminara de instalarse el driver.**
+
+| | WSL | Windows |
+|---|---|---|
+| driver NVIDIA | **610.88** | **610.88** (es el mismo, ver la entrada de abajo) |
+| NVENC | **funciona** | **funciona** |
+| x264 | funciona | funciona |
+
+El export real de `TASK-0302` corre con `h264_nvenc` en Windows: 300 frames de
+1920x1080 en 6,7 s, contra 8,0 s con x264. **La entrada de abajo queda como estaba
+porque explica el error, no porque siga pasando.**
+
+### 🔴 (histórico, 2026-08-17 a la mañana) NVENC andaba en WSL y no en Windows
 
 **Medido el 2026-08-17**, con el ffmpeg que el user acaba de instalar.
 
@@ -154,20 +168,496 @@ cinco años de banderas. `-vsync` está obsoleto en 9.0 a favor de `-fps_mode`, 
 otras. Los tests corren contra 4.4.2 y el producto contra 9.0. **Cualquier bandera
 nueva se prueba en los dos.**
 
-### Encoders del ffmpeg de Windows
+### ✅ En Windows corre ffmpeg 9.0. El 8.1 ya no está en el PATH
 
-**Medido el 2026-08-17.** `C:\Program Files\WinGet\Links\ffmpeg.exe`, symlink
-estable que winget reapunta en cada upgrade.
+**Corregido el 2026-08-17.** Esta sección decía que el PATH elegía el viejo y que la
+instalación de máquina no estaba en el PATH. **Lo segundo era falso.**
 
-| qué | valor |
+| instalación | versión | dónde está registrada | ¿alcanzable hoy? |
+|---|---|---|---|
+| `C:\Program Files\WinGet\Links\ffmpeg.exe` → `...\ffmpeg-9.0-full_build\bin` | **9.0** | PATH de máquina (`HKLM`), posición 35 | **sí, y es la única** |
+| `C:\Users\mrtia\AppData\Local\Microsoft\WinGet\Packages\...\ffmpeg-8.1-full_build\bin` | 8.1 | PATH de usuario (`HKCU`) — **entrada eliminada** | no |
+
+**La causa real era un entorno heredado viejo, no el orden del PATH.** `C:\Program
+Files\WinGet\Links` sí estaba en el PATH de máquina, pero winget lo añadió al
+instalar el 9.0, ese mismo día. Todo proceso que ya estaba vivo — la terminal, el
+shell de WSL, el `cmd.exe` que corrió `where ffmpeg` — arrastraba el bloque de
+entorno de antes de esa instalación. Por eso `where ffmpeg` devolvía una sola línea,
+la del 8.1.
+
+Windows compone el PATH de un proceso nuevo como PATH-de-máquina + PATH-de-usuario.
+Con las dos entradas presentes, `Links` (35) ganaba a la de AppData (58): **un
+proceso nuevo ya resolvía 9.0.** Los procesos viejos, no.
+
+**Lo cerrado:** se quitó la entrada del 8.1 del PATH de usuario (`HKCU\Environment`).
+Ahora hay un solo `ffmpeg.exe` alcanzable, y `ffprobe`/`ffplay` también son 9.0. El
+paquete 8.1 sigue en el disco, sin ninguna ruta del PATH que lo alcance.
+
+```powershell
+# qué corre de verdad: recorrer PATH-de-maquina + PATH-de-usuario, no el disco
+$m = (Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment').GetValue('Path','',1)
+$u = (Get-Item 'HKCU:\Environment').GetValue('Path','',1)
+foreach($p in ($m.TrimEnd(';')+';'+$u) -split ';' | Where-Object {$_}) {
+  $exe = Join-Path ([Environment]::ExpandEnvironmentVariables($p)) 'ffmpeg.exe'
+  if (Test-Path $exe) { "$exe" }
+}
+# → C:\Program Files\WinGet\Links\ffmpeg.exe   (9.0-full_build, única)
+```
+
+🔑 **Dos lecciones, no una.** La primera sigue en pie: medir un binario por ruta
+completa no dice qué binario corre el producto; se le pregunta al PATH. La segunda
+es nueva: **el PATH de un proceso vivo no es el PATH del registro.** Después de
+instalar algo que toca el PATH, hay que abrir una terminal nueva antes de medir.
+
+🔴 **Y en WSL "una terminal nueva" no alcanza: hay que correr `wsl --shutdown`.**
+Comprobado el 2026-08-17 a las 15:50, con el PATH ya arreglado en el registro: la
+sesión de WSL abierta seguía resolviendo el 8.1, y todo binario de Windows que se
+lanza desde ella hereda ese PATH viejo. **Todo lo medido hoy del lado Windows corrió
+contra 8.1**, incluidos los tests de `export_a_file`. Vuelven a correr contra 9.0 en
+la próxima sesión, y ahí se comprueban de nuevo.
+
+✅ **La brecha entre las dos mitades está casi cerrada:** WSL corre `9.0.1` y Windows
+`9.0`. Es la misma línea de release. Aun así, cualquier bandera nueva se prueba en
+los dos lados.
+
+| qué | valor, **medido con el binario 8.1** |
 |---|---|
-| versión | `9.0-full_build-www.gyan.dev` |
 | encoders nvenc listados | `av1_nvenc` · `h264_nvenc` · `hevc_nvenc` |
-| ¿abren? | **no**, ver la entrada de arriba |
+| ¿abren? | **sí**, desde el driver 610.88 |
 | hwaccels | `cuda` `vaapi` `dxva2` `qsv` `d3d11va` `opencl` `vulkan` `d3d12va` `amf` |
+
+⚠️ Esta tabla se midió con el 8.1, que ya no corre. **Re-medirla contra 9.0 antes de
+apoyarse en ella.**
 
 📌 `av1_nvenc` aparece en la lista y **la 3070 Ti es Ampere, que no encodea AV1**.
 Una lista de encoders dice lo que el binario trae, no lo que el hardware puede.
+
+### 🔴 `-color_primaries` y `-color_trc` NO llegan al archivo. `setparams` sí
+
+**Medido el 2026-08-17, `TASK-0302`, en los dos ffmpeg y con los dos encoders.**
+
+```bash
+ffmpeg -f lavfi -i testsrc=size=320x180:rate=30:duration=1 \
+  -c:v libx264 -pix_fmt yuv420p \
+  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv out.mp4
+# → color_space=bt709 · color_range=tv
+# → color_primaries=UNKNOWN · color_transfer=UNKNOWN
+```
+
+Dos de las cuatro banderas se pierden en silencio. El comando sale con código 0.
+
+**La receta que sí escribe las cuatro** agrega un filtro y no toca un solo píxel:
+
+```bash
+-vf setparams=color_primaries=bt709:color_trc=bt709
+```
+
+| comprobación | resultado |
+|---|---|
+| las cuatro etiquetas en el archivo | **sí**, en 9.0 (WSL) y en 8.1 (Windows, binario ya retirado del PATH) |
+| con `libx264` y con `h264_nvenc` | **sí**, las dos |
+| ¿cambia la imagen? | **no**. `ffmpeg -lavfi psnr` entre el archivo con filtro y el de antes: `y:inf u:inf v:inf`. Idénticos bit a bit |
+
+🔑 **`setparams` etiqueta y no convierte.** La matriz y el rango los siguen manejando
+`-colorspace` y `-color_range`, que sí llegan. Por eso el filtro nombra dos campos y
+no cuatro: tocar `colorspace=` o `range=` ahí movería la conversión.
+
+⛔ **Lo que esto NO dice:** nada sobre si BT.709 es la etiqueta correcta para el
+material del user. Eso lo dijo el user mirando, el 2026-08-16.
+
+### 🔴 Un probe de encoder más chico que el trabajo real mide el probe
+
+**Medido el 2026-08-17, `TASK-0302`.** `Encoder::works()` abría NVENC con un frame
+de 64x64 para preguntarle si anda:
+
+```bash
+ffmpeg -f lavfi -i color=black:size=64x64:rate=1:duration=1 \
+       -frames:v 1 -c:v h264_nvenc -f null -
+# → Invalid argument (-22). Código 234
+
+ffmpeg -f lavfi -i color=black:size=256x256:rate=1:duration=1 \
+       -frames:v 1 -c:v h264_nvenc -f null -
+# → 0. La misma máquina, el mismo segundo
+```
+
+NVENC rechaza el frame chico y toma el grande. **El export cayó a x264 sin decir una
+palabra**, porque la caída a x264 es exactamente lo que `D3` pide cuando NVENC no
+abre. Un respaldo que funciona esconde el error que lo disparó.
+
+🔑 **El probe ahora usa 256x256.** La regla general: un probe que no se parece al
+trabajo real contesta sobre el probe.
+
+### El export de EP-03, medido punta a punta
+
+**Medido el 2026-08-17 con el binario de Windows, sobre los dos archivos de
+`media/`.**
+
+| qué | valor |
+|---|---|
+| GPU que compone | `NVIDIA GeForce RTX 3070 Ti` |
+| 10 s a 1920x1080 con `h264_nvenc` | **6,7 s** · 300 frames · 0 negros |
+| lo mismo con `libx264` | 8,0 s |
+| frames del archivo contra frames del timeline | 300 y 300 |
+| etiquetas | `bt709` en las cuatro · `tv` · `yuv420p` |
+
+📌 **El composite headless también corre en WSL, sobre `llvmpipe`.** Un export de
+3 s tardó 3,5 s ahí. No es la GPU: es el rasterizador por software de Mesa. Sirve
+para comprobar el camino, no para medir velocidad ni para juzgar una imagen.
+
+### Los dos aspectos del sprint, de un solo proyecto
+
+**Medido el 2026-08-17, `TASK-0303`, con el binario de Windows.**
+
+| qué | valor |
+|---|---|
+| 15 s a 1920x1080 con `h264_nvenc` | 467 frames · 0 negros · **9,2 s** |
+| lo mismo a 1080x1920 | 467 frames · 0 negros · **9,6 s** |
+| etiquetas de los dos | `bt709` en las cuatro · `tv` |
+| ediciones entre los dos exports | **ninguna**. El loop toma `&Document`, no `&mut` |
+
+🔴 **El corte cae en el MISMO frame en los dos archivos, y eso está medido, no
+supuesto.** `the_cut_lands_on_the_same_frame_in_both_aspects` arma un proyecto de
+rojo un segundo y verde un segundo, exporta a los dos aspectos, decodifica los dos
+archivos y busca el primer frame donde el verde le gana al rojo. Los dos contestan
+30. Un build que releyera el documento por aspecto pasaría todo lo demás y fallaría
+acá por uno o dos frames — el error que nadie ve hasta que los dos archivos están
+uno al lado del otro.
+
+### Lo que el 9:16 le hace al material del user, en números
+
+**Medido el 2026-08-17 con la tabla de pre-vuelo del panel de export.**
+
+| fuente | fit | 16:9 | 9:16 |
+|---|---|---|---|
+| `video-2.mp4` (1418x754) | `Cover` | recorta 5% | **recorta 70%** |
+| `video.mp4` | `Cover` | recorta 38% | **recorta 49%** |
+
+🔑 **El 9:16 se come la mayor parte del cuadro, y eso no es un defecto del export:
+es lo que `Cover` promete.** Es también la razón exacta por la que el user pidió el
+layout de dos cámaras (ver `docs/BACKLOG.md`): con un solo clip a pantalla completa,
+el 70% de la imagen se va, y no hay forma de elegir QUÉ 70% sin un rectángulo de
+recorte en el clip.
+
+📌 **La tabla se calcula con `place`, la misma función que usa el export.** Un panel
+que hiciera su propia cuenta acertaría hasta el día que no, y erraría justo donde
+nadie mira.
+
+### El audio va por ffmpeg CLI, y `TASK-0304` pedía `symphonia`
+
+**Decidido el 2026-08-17 al escribir `crates/media/src/audio.rs`.**
+
+El archivo de la tarea nombra `symphonia` para decodificar y `rubato` para
+resamplear. **Se usó ninguno de los dos, y el motivo es `D1`:** motor propio,
+`wgpu` para componer y **la línea de comandos de ffmpeg para decodificar**. Todo
+el resto del build ya va por ahí.
+
+| lo que da ffmpeg | lo que dos crates nuevos tendrían que devolver |
+|---|---|
+| lee todos los códecs que traen los archivos del user | `symphonia` lee una lista |
+| `aresample` resamplea y `aformat` acomoda canales | habría que armarlo |
+| el mux es ffmpeg igual | el proceso ya está pagado |
+| cero dependencias nuevas | dos, en un crate que hoy tiene cuatro |
+
+⛔ **Cuándo se paga la deuda:** `symphonia` decodifica en proceso, que es lo que
+va a necesitar la REPRODUCCIÓN de audio en la ventana. `TASK-0304` la deja afuera
+explícitamente — *"the user hears the exported file, not the preview"* — así que
+el costo todavía no vence. La tarea que traiga el transporte con sonido es la que
+trae `symphonia`.
+
+### El audio se cuenta en SAMPLES, nunca en segundos flotantes
+
+**Escrito el 2026-08-17.** Un segundo flotante es cómo empieza el drift. Cada
+largo y cada ubicación del timeline de audio es un número entero de samples.
+
+```
+[i:a]aresample=48000,aformat=...,apad,atrim=end_sample=LARGO,
+     asetpts=PTS-STARTPTS,adelay=OFFSET S:all=1[ai]
+```
+
+🔑 **`apad` antes de `atrim` no es redundante.** Sin el pad, una fuente que se
+acaba antes acorta la mezcla entera y **cada clip posterior se corre hacia
+adelante**. Con el pad, el largo es exacto aunque la fuente se quede corta.
+
+🔴 **`amix` lleva `normalize=0`.** El default divide por la cantidad de entradas:
+un timeline de dos clips sonaría a la mitad de volumen y nadie sabría por qué.
+
+📌 **La tasa de export es fija en 48 kHz.** Los archivos del user ya son 48 kHz
+estéreo. Una tasa que siguiera al primer archivo importado resamplearía el
+segundo, y toda mezcla posterior heredaría esa elección.
+
+### El largo del contenedor y el largo del audio: 33 ms que NO son drift
+
+**Medido el 2026-08-17 sobre un export de 2:20.**
+
+| stream | duración |
+|---|---|
+| video | 140,366667 s (4211 frames a 30) |
+| audio AAC | 140,400000 s |
+
+La diferencia es **exactamente un frame**, y no es una desincronización: AAC
+codifica en bloques de 1024 samples y **rellena el último bloque con silencio**.
+El relleno está al final, no al principio.
+
+🔑 **Lo que sí importa del arranque está comprobado:** los dos streams reportan
+`start_time=0.000000`. El priming delay de AAC lo declara el muxer en la edit
+list, así que el sonido arranca con la imagen.
+
+📌 **El chequeo de sincro corre ANTES del mux**, entre el WAV exacto y el video,
+y rechaza una diferencia mayor a un frame. Compara los dos números y los reporta
+en el error. Después del mux, los 33 ms del padding de AAC son inevitables.
+
+### El audio de un clip sale de su fuente, esté en la pista que esté
+
+**Escrito el 2026-08-17.** `audio_spans` toma todo clip con una fuente de archivo,
+sin mirar el `TrackKind`.
+
+🔴 **Una regla que sólo leyera `TrackKind::Audio` exportaría la imagen de un clip
+y tiraría su voz**, y el archivo se reproduciría sin una sola advertencia. El user
+suelta un archivo en la pista de video y espera oírlo.
+
+📌 **La duración del clip es la del CONTENEDOR, no la del video**, y eso es lo que
+salva los 20 ms de sonido que la pista de video no cubre. Ver la advertencia en
+`MediaInfo::duration`.
+
+### Una segunda GPU adentro del proceso de la ventana anda
+
+**Medido el 2026-08-17 en Windows.** El panel de export arranca un worker que abre
+su propio `Compositor` headless, al lado del device que ya tiene `eframe`. Dos
+devices de wgpu en un proceso: dos archivos escritos, 0 frames negros, sin cuelgue.
+
+🔴 **La razón de que sea un worker y no el hilo de la interfaz:** un export de 10 s
+tarda 7 s, y una ventana congelada 7 segundos se lee como un cuelgue. El user la
+mata antes de que termine.
+
+### La Herramienta de Recortes de Windows graba CFR, no VFR
+
+**Medido el 2026-08-17, `TASK-0208`, sobre `media/video-3.mp4`.**
+
+| qué | valor |
+|---|---|
+| origen | Herramienta de Recortes de Windows, 12,3 s de pantalla con movimiento |
+| tamaño | 994x658, `yuv420p`, declara 30/1 |
+| huecos entre frames | **367 de 367 miden exactamente 1000 unidades** a `1/30000` |
+| desviación peor | **0,00 ms** |
+
+```bash
+./target/debug/vedit --probe media/video-3.mp4
+# → VFR: no · median gap 33.33 ms · worst deviation 0.00 ms (0.0%)
+```
+
+Nuestro probe coincide con el análisis crudo de los timestamps, hecho aparte con
+`ffprobe -show_entries packet=pts`. **Las dos cuentas dan lo mismo.**
+
+⛔ **Lo que esto NO cierra:** `TASK-0208` sigue abierta. El grabador de Windows
+normaliza a CFR, así que este archivo **no puede disparar la bandera**. La bandera
+sigue sin haberse activado nunca contra material real. Falta un video de teléfono.
+
+🔴 **Y este intento destapó un límite del probe: mide sólo los primeros 10
+segundos** (`VFR_SAMPLE_SECONDS` en `crates/media/src/probe.rs`). Por eso reportó
+299 huecos de los 367 que tiene el archivo. **Un archivo constante los primeros 10
+segundos y variable después se lee como CFR**, y una captura larga de OBS pierde
+frames justo cuando sube la carga, que suele ser minutos adentro. Esto entra a la
+decisión `D2`.
+
+### 🔴 La bandera VFR se disparó por primera vez contra material real
+
+**Medido el 2026-08-17, `TASK-0208`, sobre `media/video-4.mp4`: un video del
+teléfono del user, 9,85 s, 1920x1080.**
+
+```bash
+./target/debug/vedit --probe media/video-4.mp4
+# → VFR: YES · median gap 33.33 ms · worst deviation 166.59 ms (499.8%)
+```
+
+**El header miente, y miente fuerte:**
+
+| campo | lo que dice | lo que es |
+|---|---|---|
+| `r_frame_rate` | **90000/1** — noventa mil fps | absurdo. Es como el contenedor dice "no tengo tasa fija" |
+| `avg_frame_rate` | 15930000/892747 | 17,84 fps de promedio real |
+| hueco típico | — | 33,33 ms, o sea 30 fps instantáneos |
+| hueco peor | — | **199,92 ms, o sea 5 fps instantáneos** |
+
+El histograma de los 176 huecos, que es la forma de un teléfono bajando la tasa
+cuando le falta luz:
+
+| hueco | fps instantáneos | cuántos |
+|---|---|---|
+| 33,3 ms | 30 | 92 |
+| 66,6 ms | 15 | 49 |
+| 100 ms | 10 | 13 |
+| 133,3 ms | 7,5 | 8 |
+| 166,6 ms | 6 | 2 |
+| 199,9 ms | 5 | 1 |
+
+📌 **Dato afortunado: el `time_base` del archivo es `1/90000`**, la misma base que
+nuestro `Ticks`. Los timestamps entran sin conversión.
+
+📌 **Y es el PRIMER archivo del proyecto que declara su color**: `smpte170m` con
+rango `pc` y `pix_fmt=yuvj420p`. `interpret_colour` ya mapea `smpte170m` a BT.601,
+así que se lee sin adivinar. Los otros tres no declaran nada.
+
+### 🔴 Lo que un archivo VFR le hace al build de hoy: 20x más lento y frames negros
+
+**Medido el 2026-08-17, exportando `video-4.mp4` solo, con el binario de Windows.**
+
+| timeline | frames | negros | tiempo | frames/s |
+|---|---|---|---|---|
+| 3 archivos CFR (15 s) | 467 | **0** | 9,2 s | 51 |
+| **el VFR solo (10 s)** | 301 | **5** | **121,7 s** | **2,5** |
+| los cuatro juntos (37 s) | 1138 | 6 | 137,2 s | 8,3 |
+
+**La causa está identificada, y son tres líneas que confían en un número que
+miente.** `declared_frame_rate` vale `90000/1` en este archivo:
+
+| dónde | qué calcula | qué sale |
+|---|---|---|
+| `crates/media/src/decode.rs:311` | `step` entre frames de un run | **1 tick** en vez de 3000 |
+| `crates/render/src/export.rs:599` | la tolerancia del cache de runs | **1 tick**, así que casi nada matchea |
+| `crates/media/src/cache.rs:88` | `index_of` y `tick_of` del scrub | un frame por tick |
+
+El export termina pidiendo **un proceso de ffmpeg por frame** — unos 400 ms cada
+uno a 1920x1080 — y aun así falla 5 veces y dibuja negro.
+
+🔑 **`decode_run` no está roto: está creyendo.** El probe ya mide el hueco típico
+real (`vfr.median_gap` = 3000 ticks) y nadie lo usa. **La medición correcta ya está
+en la casa; el código pide la equivocada.**
+
+### ✅ `D2` aplicada: el mismo archivo, 8x más rápido y sin negros por VFR
+
+**Medido el 2026-08-17, el mismo export del mismo archivo, antes y después.**
+
+| | antes | después |
+|---|---|---|
+| tiempo | 121,7 s | **14,6 s** |
+| frames/s | 2,5 | **20,6** |
+| frames negros | 5 | **3, y ninguno es del VFR** |
+
+**Lo que cambió, en una línea por sitio:**
+
+| dónde | antes | ahora |
+|---|---|---|
+| `decode.rs` `decode_run` | pedía frames y los estampaba con el rate declarado | pide `-vf fps=<grilla>` y **ffmpeg entrega grilla constante**. El estampado es exacto por construcción |
+| `export.rs` `SourceReader` | tolerancia = medio frame del ARCHIVO | medio frame **de la grilla del export** |
+| `cache.rs` `FrameCache` | indexaba por el rate declarado | indexa por la grilla que le pasa el llamador |
+
+Y una función nueva, `MediaInfo::frame_step`, que devuelve **el hueco medido y
+nunca el declarado**, con un piso de cordura: un rate declarado por encima de
+1000 fps no es un rate y se descarta.
+
+```bash
+./target/debug/vedit --probe media/video-4.mp4
+# → declared 90000/1 · average 15930000/892747 · MEASURED 30/1
+```
+
+🔴 **La alineación a la grilla es lo que evita el desfase que `D2` anticipó.**
+`-ss` corre la salida a cero, así que el filtro `fps` arma su grilla desde donde
+cayó la búsqueda. `align_to_grid` redondea la posición hacia abajo ANTES de buscar,
+y por eso dos runs del mismo clip coinciden en dónde está cada frame.
+
+⛔ **Los 3 negros que quedan NO son del VFR.** `blackdetect` los ubica entre
+9,933 s y 10,0 s, o sea el final exacto del archivo. La causa es la conocida: el
+clip dura lo que dura el CONTENEDOR (10,033 s, que lo marca el audio) y la imagen
+dura 9,919 s. **Son 0,114 s en los que el sonido sigue y la imagen ya terminó.**
+Está cubierto por `a_clip_longer_than_its_source_writes_black_and_says_so`.
+
+📌 **Queda una pregunta abierta que no es `D2`:** si un clip debe durar lo que el
+contenedor o lo que la imagen. Hoy dura lo que el contenedor, y eso salva la cola
+de audio a costa de un parpadeo negro al final de un clip de teléfono.
+
+### 🔴 La matriz de rotación: una corrupción que NINGÚN chequeo de tamaño ve
+
+**Encontrada por el user el 2026-08-17**, mirando la ventana. El clip del teléfono
+se dibujaba como rayas horizontales de colores.
+
+| qué | valor |
+|---|---|
+| lo que reporta `ffprobe` | `width=1920 height=1080` |
+| lo que decodifica `ffmpeg` | **1080x1920** |
+| por qué | el archivo trae `side_data_type=Display Matrix` con `rotation=-90` |
+| bytes RGBA de cada forma | `1920*1080*4 = 8.294.400` y `1080*1920*4 = 8.294.400` |
+
+🔴 **Las dos formas pesan exactamente lo mismo.** Por eso:
+
+- `DecodeError::WrongSize` no salta: los bytes que llegan son los esperados.
+- `ComposeError::BrokenFrame` no salta: `width*height*4` da el número correcto.
+- El export reportó **0 frames negros**, y era verdad: los frames tenían datos.
+
+**Y la imagen se leía con el stride equivocado**, que es la diagonal de rayas.
+
+🔑 **La regla que sale de acá: `MediaInfo.width/height` es lo que un DECODE
+devuelve, no lo que el contenedor codifica.** El decodificador aplica la matriz
+solo, así que el probe tiene que reportar la forma de después del giro.
+`MediaInfo.rotation` guarda el giro **para informarlo, nunca para aplicarlo de
+nuevo**.
+
+```bash
+./target/debug/vedit --probe media/video-4.mp4
+# → 1080x1920 · ... · TURNED 270 deg (the size above is after the turn)
+```
+
+⛔ **Lo que este defecto enseña sobre el método, y me lo cobré yo:** reporté "0
+frames negros" de ese archivo **sin haber mirado un frame**. El contador de negros
+mide que haya datos, no que los datos sean una imagen. **Un número verde no es un
+frame**, que es la regla que este proyecto tiene escrita desde el primer día.
+
+### El reloj del transporte se mide desde el arranque, nunca se acumula
+
+**Escrito el 2026-08-17, `TASK-0701`.**
+
+🔴 **Un transporte que sumara un delta por redibujado trunca en cada uno.** A 60
+redibujados por segundo, durante un minuto, son 3600 redondeos. Cada uno pierde
+menos de un tick, y juntos pierden más de un frame.
+
+El transporte guarda **dónde** empezó a reproducir y **cuándo**, y cada redibujado
+hace la misma pregunta desde cero: cuánto tiempo de reloj pasó desde entonces. Una
+sola resta, una sola división, error bajo un tick para siempre.
+
+```rust
+// lo que hace
+played(from, started.elapsed(), duration)
+// lo que NO hace
+playhead += ticks_of(desde_el_ultimo_redibujado)
+```
+
+`splitting_the_span_into_redraws_changes_nothing` fija la diferencia: parte un
+minuto en 3600 pasos y comprueba que una suma sólo puede perder tiempo, nunca
+ganarlo.
+
+📌 **Y ningún float toca una posición.** `Duration` cuenta nanosegundos enteros, y
+90000 ticks por segundo divide entre ellos con aritmética entera.
+
+**Medido con una captura el 2026-08-17:** el cabezal llegó a 0:01, el estado leyó
+`playing`, y el peor trabajo en un redibujado fue **3,4 ms** con 4 fuentes en el
+cache. El tope para no tartamudear es 33 ms.
+
+### La barra de herramientas se desbordó dos veces, y las dos las vio una captura
+
+**2026-08-17.** Primero al agregar el botón de Export, después al agregar el
+transporte. En las dos, egui **dibujó una etiqueta encima de otra** en vez de
+recortar: se leía `undo de|colour guessed`.
+
+🔑 **Ningún test puede ver eso.** Las dos aparecieron mirando el PNG de
+`--screenshot`, que es exactamente para lo que existe esa bandera.
+
+📌 La cura la segunda vez fue acortar los diagnósticos, no mover más widgets:
+`left edge 0:00` pasó a `<0:00`, `3070 ticks per pixel` a `3070 t/px` y
+`undo depth 0` a `undo 0`. La regla ya la muestra el borde izquierdo, así que la
+forma larga no pagaba nada.
+
+### `vedit --probe` — preguntarle al build qué es un archivo
+
+**Agregado el 2026-08-17 para `TASK-0208`.** Imprime tamaño, tasas, duraciones,
+color y **la bandera VFR con su evidencia**: hueco típico, peor desvío y cuántos
+huecos midió.
+
+```bash
+./target/debug/vedit --probe              # todo lo que hay en media/
+./target/debug/vedit --probe take.mp4     # un archivo
+```
+
+🔑 **Una bandera que nadie puede correr contra su propio archivo es una bandera que
+nadie puede comprobar.**
 
 ## Medios de referencia
 
@@ -558,6 +1048,43 @@ riesgo previsto viven en `CLAUDE.md`, sección "Known traps": VFR, seek por GOP,
 color BT.709 vs BT.601, ffmpeg en Windows, licencias._
 
 ## Decisiones técnicas con su porqué
+
+### `D2` — Normalizar al LEER, contra la grilla del render
+
+**Decidida por el user el 2026-08-17**, después de que su video de teléfono
+disparara la bandera VFR y de medir lo que le cuesta al build.
+
+**La regla, en cuatro líneas:**
+
+1. **El archivo importado no se toca.** Nada de transcode al agregar un medio.
+2. **El decode entrega una grilla constante**, la del render que pide los frames.
+   ffmpeg hace la conversión al vuelo, por run.
+3. **La tasa de export es un parámetro configurable**, como el aspecto. 30 para un
+   corte, 60 para YouTube, del mismo proyecto y sin reeditar.
+4. **El timebase del proyecto sigue a la fuente más rápida**, redondeado a una tasa
+   estándar. Es la grilla donde caen los cortes, y no es la tasa de export.
+
+**Por qué al leer y no al importar**, con los números del 2026-08-17:
+
+| | normalizar al importar | **normalizar al leer** |
+|---|---|---|
+| espera al agregar un archivo | minutos en una captura de OBS de una hora | ninguna |
+| disco | una segunda copia de todo el material | nada |
+| cambiar el export de 30 a 60 después | el archivo ya quedó cocido | se reconvierte solo |
+| el original | alterado o duplicado | intacto |
+| material CFR (el gameplay del user) | paga el transcode igual | **paga cero** |
+
+🔑 **Ninguna de las dos recupera información que no está.** Un tramo grabado a 5 fps
+salta igual con las dos. Normalizar al importar no compra calidad: compra
+simplicidad, y la paga en espera y en disco.
+
+📌 **La base 90000 lo permite sin drift.** Divide exacto por 24, 25, 30, 50, 60 y
+120. Un frame a 60 fps son 1500 ticks justos. La familia 1001 (23.976, 29.97, 59.94)
+redondea a menos de medio tick, ya medido en la sección de números.
+
+⚠️ **El riesgo asumido, dicho antes de que aparezca:** `-ss` más el filtro `fps`
+pueden dejar un desfase de fase entre runs. Se controla alineando la posición de
+lectura a la grilla antes de buscar, y **se mide**.
 
 ### `D1` — Motor propio: wgpu para componer, ffmpeg CLI para decode
 
