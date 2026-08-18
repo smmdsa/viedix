@@ -587,7 +587,13 @@ fn paint(
         if let Some(frame) = reader.frame_at(spec.source_at)? {
             pictures.push((
                 frame.clone(),
-                place(source_size, settings.size, spec.fit, spec.transform),
+                place(
+                    source_size,
+                    settings.size,
+                    spec.fit,
+                    spec.transform,
+                    spec.crop,
+                ),
             ));
         }
     }

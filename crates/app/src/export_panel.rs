@@ -51,8 +51,40 @@ pub struct Preflight {
     pub name: String,
     /// What the clip does with the space it does not fill.
     pub fit: String,
+    /// Which part of the source it shows, or `whole` when it shows all of it.
+    ///
+    /// 🔑 **It sits next to the fit because the two work on the same picture and
+    /// a person has to read them together.** The crop chooses the region; the fit
+    /// decides what happens to the space that region does not fill.
+    pub crop: String,
     /// One reading per aspect, in the order of [`Aspect::ALL`].
     pub per_aspect: Vec<String>,
+}
+
+/// A crop in words, for the pre-flight table.
+///
+/// It reads as percentages, because the field is normalized and a person reading
+/// a table thinks in "the middle half", not in 0.25 to 0.75.
+fn crop_reading(clip: &vedit_core::Clip) -> String {
+    let mut per_aspect: Vec<String> = Vec::new();
+    for aspect in Aspect::ALL {
+        let crop = clip.crop_for(aspect);
+        if !crop.is_whole() {
+            per_aspect.push(format!(
+                "{}: {:.0}% x {:.0}% at {:.0}%,{:.0}%",
+                tag_of(aspect),
+                crop.width() * 100.0,
+                crop.height() * 100.0,
+                crop.x() * 100.0,
+                crop.y() * 100.0
+            ));
+        }
+    }
+    if per_aspect.is_empty() {
+        "whole".to_owned()
+    } else {
+        per_aspect.join(" · ")
+    }
 }
 
 /// The panel and the job it watches.
@@ -269,6 +301,7 @@ impl ExportPanel {
         egui::Grid::new("preflight").striped(true).show(ui, |ui| {
             ui.strong("clip");
             ui.strong("fit");
+            ui.strong("crop");
             for aspect in Aspect::ALL {
                 ui.strong(tag_of(aspect));
             }
@@ -276,6 +309,13 @@ impl ExportPanel {
             for row in &rows {
                 ui.label(&row.name);
                 ui.label(&row.fit);
+                // A crop is a choice the user made, so it is stated, not warned
+                // about. The warning colour belongs to what the ENCODE will cut.
+                if row.crop == "whole" {
+                    ui.weak(&row.crop);
+                } else {
+                    ui.label(&row.crop);
+                }
                 for reading in &row.per_aspect {
                     // A cut is the thing a person must see before the encode.
                     if reading.starts_with("crops") {
@@ -479,6 +519,7 @@ pub fn preflight(document: &Document, sources: &[MediaInfo]) -> Vec<Preflight> {
                 rows.push(Preflight {
                     name,
                     fit: format!("{:?}", clip.fit()),
+                    crop: crop_reading(clip),
                     per_aspect: Aspect::ALL
                         .iter()
                         .map(|_| "not probed".to_owned())
@@ -496,6 +537,7 @@ pub fn preflight(document: &Document, sources: &[MediaInfo]) -> Vec<Preflight> {
                         canvas,
                         clip.fit(),
                         clip.transform_for(*aspect),
+                        clip.crop_for(*aspect),
                     );
                     reading_of(placed, canvas)
                 })
@@ -503,6 +545,7 @@ pub fn preflight(document: &Document, sources: &[MediaInfo]) -> Vec<Preflight> {
             rows.push(Preflight {
                 name,
                 fit: format!("{:?}", clip.fit()),
+                crop: crop_reading(clip),
                 per_aspect,
             });
         }
@@ -540,6 +583,7 @@ mod tests {
             height,
             rotation_deg: 0.0,
             opacity: 1.0,
+            crop: vedit_core::Crop::WHOLE,
         }
     }
 

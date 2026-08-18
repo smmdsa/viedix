@@ -504,12 +504,19 @@ fn quad(placement: Placement, canvas: (u32, u32)) -> [Vertex; 6] {
         uv,
         opacity,
     };
+
+    // 🔑 **The crop IS the `uv` range, and that is the whole of `TASK-0502`.**
+    // A quad has always read 0.0 to 1.0 of its texture. Reading a sub rectangle
+    // instead needs no new pass, no new shader and no second texture: the sampler
+    // was already doing this work with the corners set wide.
+    let (u0, v0) = (placement.crop.x(), placement.crop.y());
+    let (u1, v1) = (placement.crop.right(), placement.crop.bottom());
     [
-        vertex(top_left, [0.0, 0.0]),
-        vertex(bottom_left, [0.0, 1.0]),
-        vertex(top_right, [1.0, 0.0]),
-        vertex(top_right, [1.0, 0.0]),
-        vertex(bottom_left, [0.0, 1.0]),
-        vertex(bottom_right, [1.0, 1.0]),
+        vertex(top_left, [u0, v0]),
+        vertex(bottom_left, [u0, v1]),
+        vertex(top_right, [u1, v0]),
+        vertex(top_right, [u1, v0]),
+        vertex(bottom_left, [u0, v1]),
+        vertex(bottom_right, [u1, v1]),
     ]
 }

@@ -10,7 +10,7 @@
 //! of the composite that can be proved, so it is separated from the part that can
 //! only be looked at.
 
-use vedit_core::{Aspect, Clip, ClipSource, Document, FitMode, Ticks, TrackKind, Transform};
+use vedit_core::{Aspect, Clip, ClipSource, Crop, Document, FitMode, Ticks, TrackKind, Transform};
 use vedit_media::AudioSpan;
 
 /// The pixel size the export writes for an aspect.
@@ -41,6 +41,13 @@ pub struct Placement {
     pub rotation_deg: f32,
     /// How solid it is drawn.
     pub opacity: f32,
+    /// Which part of the SOURCE lands inside that rectangle.
+    ///
+    /// 🔑 **It travels here so there is one source of truth.** The compositor
+    /// turns it straight into the `uv` corners of the quad, and the same value
+    /// already decided the size above. Two copies would disagree the day one of
+    /// them changed.
+    pub crop: Crop,
 }
 
 impl Placement {
@@ -71,8 +78,18 @@ pub fn place(
     canvas: (u32, u32),
     fit: FitMode,
     transform: Transform,
+    crop: Crop,
 ) -> Placement {
-    let (source_w, source_h) = (source.0.max(1) as f32, source.1.max(1) as f32);
+    // 🔴 **The fit reads the CROPPED size, never the whole source.** A 400x400
+    // region of a 1920x1080 file is a square, and `Cover` that measured the file
+    // would scale it as if it were 16:9 and cut the region a second time. The
+    // user chose that region; the arithmetic does not get to choose again.
+    let kept = if crop.is_valid() { crop } else { Crop::WHOLE };
+    let (source_w, source_h) = (
+        source.0.max(1) as f32 * kept.width(),
+        source.1.max(1) as f32 * kept.height(),
+    );
+    let (source_w, source_h) = (source_w.max(1.0), source_h.max(1.0));
     let (canvas_w, canvas_h) = (canvas.0.max(1) as f32, canvas.1.max(1) as f32);
     let (across, down) = (canvas_w / source_w, canvas_h / source_h);
 
@@ -95,6 +112,7 @@ pub fn place(
         height: source_h * scale_y * transform.scale(),
         rotation_deg: transform.rotation_deg(),
         opacity: transform.opacity(),
+        crop: kept,
     }
 }
 
@@ -109,6 +127,8 @@ pub struct LayerSpec {
     pub fit: FitMode,
     /// The framing for the aspect that was asked for.
     pub transform: Transform,
+    /// The part of the source to show, for the aspect that was asked for.
+    pub crop: Crop,
 }
 
 /// What to draw at one tick, for one aspect, bottom lane first.
@@ -165,6 +185,7 @@ fn build_layer(clip: &Clip, aspect: Aspect, at: Ticks) -> Option<LayerSpec> {
         source_at: clip.source_position(at)?,
         fit: clip.fit(),
         transform: clip.transform_for(aspect),
+        crop: clip.crop_for(aspect),
     })
 }
 
@@ -189,7 +210,13 @@ mod tests {
         for source in [WIDE, REAL] {
             for aspect in Aspect::ALL {
                 let canvas = preset_for(aspect);
-                let placed = place(source, canvas, FitMode::Cover, Transform::default());
+                let placed = place(
+                    source,
+                    canvas,
+                    FitMode::Cover,
+                    Transform::default(),
+                    Crop::WHOLE,
+                );
                 assert!(
                     placed.fills(canvas),
                     "a {source:?} source does not fill {canvas:?}: it is drawn \
@@ -217,7 +244,13 @@ mod tests {
         for source in [WIDE, REAL] {
             for aspect in Aspect::ALL {
                 let canvas = preset_for(aspect);
-                let placed = place(source, canvas, FitMode::Contain, Transform::default());
+                let placed = place(
+                    source,
+                    canvas,
+                    FitMode::Contain,
+                    Transform::default(),
+                    Crop::WHOLE,
+                );
 
                 // The promise: the whole picture is on the canvas.
                 assert!(
@@ -248,7 +281,7 @@ mod tests {
     fn a_source_that_matches_the_canvas_fills_it_under_every_fit() {
         let canvas = preset_for(Aspect::Landscape);
         for fit in [FitMode::Cover, FitMode::Contain, FitMode::Stretch] {
-            let placed = place(canvas, canvas, fit, Transform::default());
+            let placed = place(canvas, canvas, fit, Transform::default(), Crop::WHOLE);
             assert!((placed.width - canvas.0 as f32).abs() < 1.0, "{fit:?}");
             assert!((placed.height - canvas.1 as f32).abs() < 1.0, "{fit:?}");
         }
@@ -258,7 +291,13 @@ mod tests {
     fn a_stretch_clip_takes_the_canvas_exactly() {
         for aspect in Aspect::ALL {
             let canvas = preset_for(aspect);
-            let placed = place(REAL, canvas, FitMode::Stretch, Transform::default());
+            let placed = place(
+                REAL,
+                canvas,
+                FitMode::Stretch,
+                Transform::default(),
+                Crop::WHOLE,
+            );
             assert!((placed.width - canvas.0 as f32).abs() < 1.0);
             assert!((placed.height - canvas.1 as f32).abs() < 1.0);
         }
@@ -268,7 +307,13 @@ mod tests {
     fn the_centre_of_the_canvas_is_the_middle_of_any_canvas() {
         for aspect in Aspect::ALL {
             let canvas = preset_for(aspect);
-            let placed = place(WIDE, canvas, FitMode::Cover, Transform::default());
+            let placed = place(
+                WIDE,
+                canvas,
+                FitMode::Cover,
+                Transform::default(),
+                Crop::WHOLE,
+            );
             assert!((placed.centre_x - canvas.0 as f32 / 2.0).abs() < 1.0);
             assert!((placed.centre_y - canvas.1 as f32 / 2.0).abs() < 1.0);
         }
@@ -279,8 +324,14 @@ mod tests {
         let framing = Transform::new(0.5, 0.35, 2.0, 0.0, 1.0);
         for aspect in Aspect::ALL {
             let canvas = preset_for(aspect);
-            let plain = place(WIDE, canvas, FitMode::Cover, Transform::default());
-            let punched = place(WIDE, canvas, FitMode::Cover, framing);
+            let plain = place(
+                WIDE,
+                canvas,
+                FitMode::Cover,
+                Transform::default(),
+                Crop::WHOLE,
+            );
+            let punched = place(WIDE, canvas, FitMode::Cover, framing, Crop::WHOLE);
             assert!((punched.width - plain.width * 2.0).abs() < 1.0);
             assert!(
                 punched.centre_y < plain.centre_y,

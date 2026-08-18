@@ -22,7 +22,7 @@
 //! matches decision `D4`: develop in WSL, run on Windows.
 
 use vedit_core::Aspect;
-use vedit_core::{FitMode, Ticks, Transform};
+use vedit_core::{Crop, FitMode, Ticks, Transform};
 use vedit_media::{ColourInterpretation, ColourMatrix, ColourRange, Frame};
 use vedit_render::{Canvas, Compositor, Layer, place, preset_for};
 
@@ -99,6 +99,7 @@ fn one_frame_composites_to_both_canvases() {
             canvas_size,
             FitMode::Cover,
             Transform::default(),
+            Crop::WHOLE,
         );
         let canvas = compositor
             .compose(
@@ -168,6 +169,7 @@ fn the_row_padding_does_not_shear_the_tall_canvas() {
         tall,
         FitMode::Cover,
         Transform::default(),
+        Crop::WHOLE,
     );
     let canvas = compositor
         .compose(
@@ -227,6 +229,7 @@ fn the_two_canvases_are_different_pictures_of_the_same_frame() {
             canvas_size,
             FitMode::Cover,
             Transform::default(),
+            Crop::WHOLE,
         );
         let canvas = compositor
             .compose(
@@ -272,4 +275,124 @@ fn a_canvas_with_no_area_is_refused_instead_of_drawn() {
     };
     assert!(compositor.compose(&[], (0, 1080)).is_err());
     assert!(compositor.compose(&[], (1920, 0)).is_err());
+}
+
+// ---- TASK-0502. The crop becomes the uv range of the quad. ----
+
+/// 🔴 The `Done when` of TASK-0502: a crop of the top left quarter reads back as
+/// ONE colour.
+///
+/// The fixture puts a different colour in each corner precisely so this cannot
+/// pass by accident. A crop that was ignored gives four colours. A crop applied
+/// upside down gives blue. A crop applied at the wrong scale gives two.
+#[test]
+#[ignore = "needs a GPU. Run with the Windows toolchain: see the module note"]
+fn a_crop_of_the_top_left_quarter_reads_back_as_one_colour() {
+    let Some(compositor) = compositor() else {
+        return;
+    };
+    let frame = a_frame(1418, 754);
+    let quarter = Crop::new(0.0, 0.0, 0.5, 0.5).expect("a valid crop");
+
+    for aspect in Aspect::ALL {
+        let canvas_size = preset_for(aspect);
+        let placement = place(
+            (frame.width, frame.height),
+            canvas_size,
+            FitMode::Cover,
+            Transform::default(),
+            quarter,
+        );
+        let canvas = compositor
+            .compose(
+                &[Layer {
+                    frame: &frame,
+                    placement,
+                }],
+                canvas_size,
+            )
+            .expect("the composite must run");
+
+        // Nine points across the canvas. Every one of them must be red.
+        for (fx, fy) in [
+            (0.1, 0.1),
+            (0.5, 0.1),
+            (0.9, 0.1),
+            (0.1, 0.5),
+            (0.5, 0.5),
+            (0.9, 0.5),
+            (0.1, 0.9),
+            (0.5, 0.9),
+            (0.9, 0.9),
+        ] {
+            let x = (canvas_size.0 as f32 * fx) as u32;
+            let y = (canvas_size.1 as f32 * fy) as u32;
+            assert_eq!(
+                corner_of(&canvas, x, y),
+                "red",
+                "{aspect:?} at {fx} {fy}: the crop did not reach the sampler"
+            );
+        }
+    }
+}
+
+/// 🔴 The fit must measure the CROPPED region, not the file.
+///
+/// A 754x754 square region of a 1418x754 source is a square. `Cover` that read
+/// the file would scale it as if it were still 1,88 wide and cut the region a
+/// second time, throwing away the sides the user chose to keep.
+#[test]
+#[ignore = "needs a GPU. Run with the Windows toolchain: see the module note"]
+fn a_square_region_of_a_wide_source_is_placed_as_a_square() {
+    let Some(compositor) = compositor() else {
+        return;
+    };
+    let frame = a_frame(1418, 754);
+    // 754 of 1418 across, all of the height: a square, taken from the middle.
+    let side = 754.0 / 1418.0;
+    let square = Crop::new((1.0 - side) / 2.0, 0.0, side, 1.0).expect("a valid crop");
+
+    let canvas_size = preset_for(Aspect::Landscape);
+    let placement = place(
+        (frame.width, frame.height),
+        canvas_size,
+        FitMode::Contain,
+        Transform::default(),
+        square,
+    );
+    // `Contain` on a square region of a wide canvas fits the HEIGHT and leaves
+    // bars at the sides. The drawn rectangle must therefore be square.
+    let ratio = placement.width / placement.height;
+    assert!(
+        (ratio - 1.0).abs() < 0.01,
+        "the square region was drawn at {ratio:.3} to 1. The fit measured the \
+         file instead of the region"
+    );
+    assert!(
+        placement.height >= canvas_size.1 as f32 - 1.0,
+        "a contained square must fill the height of a wide canvas"
+    );
+
+    let canvas = compositor
+        .compose(
+            &[Layer {
+                frame: &frame,
+                placement,
+            }],
+            canvas_size,
+        )
+        .expect("the composite must run");
+    // The middle column of the source holds red and green above, blue and yellow
+    // below. The centre of the canvas must not be black: the picture is there.
+    assert_ne!(
+        corner_of(&canvas, canvas_size.0 / 2, canvas_size.1 / 2),
+        "black",
+        "the centre of the canvas is empty, so the square landed somewhere else"
+    );
+    // And the far left must be black, because a square cannot fill a 16:9 canvas.
+    assert_eq!(
+        corner_of(&canvas, 2, canvas_size.1 / 2),
+        "black",
+        "a square region filled a wide canvas, so it was stretched"
+    );
 }
