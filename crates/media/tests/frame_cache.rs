@@ -344,3 +344,87 @@ fn a_warm_up_asks_for_frames_and_counts_no_miss() {
         "the warm-up brought nothing back"
     );
 }
+
+// ---- TASK-0703. The window closes without waiting for a decode. ----
+
+/// A full HD source, and the size is not a taste.
+///
+/// 🔴 **The 320x180 fixture cannot measure this defect.** One run of it decodes
+/// in about 30 ms, so the join finishes before the test can see it and BOTH the
+/// broken build and the fixed one pass. A probe that is faster than real work
+/// measures the probe.
+///
+/// The user's own sources are 1418x754 and larger. This one is 1920x1080, and
+/// one run of it costs long enough that a join is visible.
+fn big_fixture() -> PathBuf {
+    let path = fixture_dir("cache").join("cache-source-1080p.mp4");
+    if !path.exists() {
+        run_ffmpeg(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=1920x1080:rate=30:duration=10",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-g",
+            "60",
+            path.to_str().expect("the path must be text"),
+        ]);
+    }
+    path
+}
+
+fn a_big_cache() -> FrameCache {
+    let info = probe(big_fixture()).expect("the probe must run");
+    FrameCache::new(
+        info,
+        ColourInterpretation {
+            matrix: ColourMatrix::Bt709,
+            range: ColourRange::Limited,
+            declared: true,
+        },
+        512 * 1024 * 1024,
+        vedit_core::Rational::FPS_30,
+    )
+}
+
+/// 🔴 The defect the user found by closing the app on 2026-08-18.
+///
+/// `FrameCache::drop` joined its worker, and a worker inside `decode_run` sits in
+/// `Command::output()` waiting for a whole `ffmpeg` process. There is one cache
+/// per source and the drops run one after another, so the window paid the sum:
+/// **408 ms measured here with four small sources**, and 4 to 5 seconds reported
+/// on Windows with full size frames.
+///
+/// The budget is 50 ms for four busy caches. A redraw is 16 ms, so 50 ms is
+/// already three redraws: past that, a person sees the window sit there.
+#[test]
+fn dropping_busy_caches_does_not_wait_for_the_decode() {
+    // Build the fixture BEFORE the clock starts. Encoding it is not the measurement.
+    big_fixture();
+    let mut caches: Vec<FrameCache> = (0..4).map(|_| a_big_cache()).collect();
+
+    // Put a decode out on every one of them, the way a running window does. The
+    // position is deep in the file, so the seek runs from a keyframe and the run
+    // is still going when the drop lands.
+    for cache in &mut caches {
+        assert!(cache.frame_at(Ticks::from_secs(8)).is_none());
+    }
+    let busy = caches.iter().filter(|c| c.is_busy()).count();
+    assert_eq!(
+        busy, 4,
+        "the test must drop caches that are actually decoding"
+    );
+
+    let started = Instant::now();
+    drop(caches);
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_millis(50),
+        "dropping four busy caches took {elapsed:?}. The window waits exactly \
+         this long after the user clicks close, and a redraw is 16 ms"
+    );
+}

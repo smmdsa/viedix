@@ -62,6 +62,7 @@ for an export, and `sprints.md` already names the difference:
 |---|---|---|---|---|
 | `TASK-0701` | Play, pause and stop, with the playhead running | M | RUN | agent |
 | `TASK-0702` | Keep the cache ahead of the playhead | M | RUN | agent |
+| `TASK-0703` | Close the window without waiting for a decode | S | RUN | agent |
 
 ## Board
 
@@ -86,6 +87,31 @@ is 33 ms.
 ⛔ **The verdict does not cover a long play.** `TASK-0702` owns whether the cache
 stays ahead of the playhead across a whole timeline, and dropped frames are named
 as expected behaviour until it lands.
+
+### 2026-08-18 · `TASK-0702` · the cache ahead of the playhead
+
+> "el editor funciona bien play fluido con cortes en los clips perfecto"
+
+**Artifact checked: the running window, played across the whole timeline.** The
+user names the cut crossing on purpose, which is the case the task was written
+for: the next clip reads another file, so its cache is cold and its worker has
+not started a process.
+
+**This closes the caveat `TASK-0701` left open.** Dropped frames were declared
+expected behaviour until this task landed. The user reports the play is smooth
+and the cuts hold, so they are no longer expected.
+
+**What a machine measured before the verdict:** the lead read 5 frames at a cold
+start and 12 once the run filled, memory stayed at 146 MB of a 192 MB cap, and
+`eviction_throws_out_what_is_behind_and_keeps_what_is_ahead` goes red against the
+old rule with the right message.
+
+⛔ **The verdict does not cover a 4K source.** No proxy exists, and a file that
+decodes slower than it plays still drops frames. `docs/BACKLOG.md` holds proxies.
+
+🔴 **The same session found a defect this verdict does NOT cover:** the window
+takes 4 to 5 seconds to close. `TASK-0703` owns it. The user found it by closing
+the app, and no test in this repo was looking.
 
 ## Out of scope
 

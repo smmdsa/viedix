@@ -407,13 +407,33 @@ impl FrameCache {
 }
 
 impl Drop for FrameCache {
-    /// Let the worker finish. Dropping the sender ends its loop.
+    /// End the worker, and **do not wait for it**.
+    ///
+    /// Replacing the sender drops the real one, so the worker's `recv` fails and
+    /// its loop ends. Dropping the handle without a join detaches the thread.
+    ///
+    /// 🔴 **The join used to be here, and it is what made the window hang.** A
+    /// worker inside `decode_run` sits in `Command::output()`, which waits for a
+    /// whole `ffmpeg` process. There is ONE CACHE PER SOURCE and the drops run
+    /// one after another, so the window paid the sum of them.
+    ///
+    /// Measured on 2026-08-18 in WSL, four sources with a decode out on every
+    /// one: the join cost **408 ms**. The user runs full size frames on Windows,
+    /// where starting a process costs more, and reported **4 to 5 seconds**
+    /// between the click and the window going away. `TASK-0703`.
+    ///
+    /// 🔑 **Nothing here is unsafe without the join.** The worker owns its
+    /// `MediaInfo` and talks only over channels. It touches no memory of this
+    /// cache, so nothing it does after the cache dies can reach freed data.
+    ///
+    /// The `ffmpeg` child it may still hold writes into a pipe this process
+    /// reads. When the process exits, that reader closes and the child stops on
+    /// its own.
     fn drop(&mut self) {
         let (dead, _) = channel();
         let _ = std::mem::replace(&mut self.requests, dead);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        // Dropping the handle detaches the thread. Never join here.
+        drop(self.worker.take());
     }
 }
 
