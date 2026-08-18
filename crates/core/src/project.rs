@@ -346,4 +346,57 @@ mod tests {
         );
         fs::remove_file(&path).ok();
     }
+
+    /// 🔴 The `Done when` of TASK-0501: a crop survives a real file.
+    ///
+    /// The in-memory round trip is not this test. A crop is four `f32`, and JSON
+    /// writes them as decimal text: the file is where a value can come back as a
+    /// number that is nearly the one that went in.
+    #[test]
+    fn a_crop_survives_a_save_and_a_load_field_by_field() {
+        use crate::cmd::Cmd;
+        use crate::edl::{Aspect, Crop};
+
+        let path = scratch("crop.vedit.json");
+        let mut doc = a_project_with_three_clips();
+        let id = doc.tracks()[0].clips()[0].id();
+        let shared = Crop::new(0.1, 0.2, 0.5, 0.7).expect("a valid crop");
+        let tall = Crop::new(0.3, 0.0, 0.4, 1.0).expect("a valid crop");
+        doc.apply(Cmd::SetCrop {
+            clip: id,
+            aspect: None,
+            crop: Some(shared),
+        })
+        .expect("the shared crop must be set");
+        doc.apply(Cmd::SetCrop {
+            clip: id,
+            aspect: Some(Aspect::Portrait),
+            crop: Some(tall),
+        })
+        .expect("the override must be set");
+
+        doc.save(&path).expect("the save must run");
+        let back = Document::load(&path).expect("the load must run");
+
+        let (_, clip) = back.clip(id).expect("the clip must survive");
+        assert_eq!(clip.crop().x(), shared.x());
+        assert_eq!(clip.crop().y(), shared.y());
+        assert_eq!(clip.crop().width(), shared.width());
+        assert_eq!(clip.crop().height(), shared.height());
+        assert_eq!(clip.crop_override_for(Aspect::Portrait), Some(tall));
+        assert_eq!(
+            clip.crop_override_for(Aspect::Landscape),
+            None,
+            "an aspect that was never set came back with an override"
+        );
+        assert_eq!(back, doc, "the project changed across the file");
+
+        // A clip that was never cropped must still read as the whole frame.
+        let untouched = back.tracks()[0].clips()[1].id();
+        assert_eq!(
+            back.clip(untouched).expect("the clip").1.crop(),
+            Crop::WHOLE
+        );
+        fs::remove_file(&path).ok();
+    }
 }

@@ -283,6 +283,153 @@ pub struct Keyframe {
     pub ease: Ease,
 }
 
+/// The rectangle OF THE SOURCE that a clip shows.
+///
+/// 🔑 **It is normalized against the source, 0.0 to 1.0, and never in pixels.** A
+/// crop in pixels breaks the moment the same project meets a source of another
+/// size, and it would put a pixel inside `vedit-core`, which the workspace rule
+/// forbids.
+///
+/// 🔴 **This is not [`Transform`], and the two answer different questions.**
+/// `Transform` says where the clip goes ON THE CANVAS. `Crop` says which part of
+/// the source goes there at all. `FitMode::Cover` also throws pixels away, but it
+/// throws away whatever the aspect arithmetic leaves over — never a region a
+/// person chose. Measured on 2026-08-17: the tall cut of `video-2.mp4` drops 70%
+/// of the frame under `Cover`, and nothing in the document said which 70%.
+///
+/// The origin is the top left corner, like every other coordinate here.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Crop {
+    /// The left edge, across the source.
+    x: f32,
+    /// The top edge, down the source.
+    y: f32,
+    /// How much of the source width it keeps.
+    width: f32,
+    /// How much of the source height it keeps.
+    height: f32,
+}
+
+impl Default for Crop {
+    fn default() -> Self {
+        Self::WHOLE
+    }
+}
+
+impl Crop {
+    /// The whole frame. This is what a clip shows until somebody cuts it.
+    pub const WHOLE: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+    };
+
+    /// How far past an edge a rectangle may sit and still count as inside.
+    ///
+    /// 🔑 **It exists because 0.1 + 0.9 is not 1.0 in binary.** A crop built from
+    /// a drag lands on sums like that, and refusing them would refuse a rectangle
+    /// the user drew exactly to the edge.
+    const EDGE_SLACK: f32 = 1e-5;
+
+    /// Build a crop, or refuse it.
+    ///
+    /// It returns `None` for a rectangle with no area and for one that leaves the
+    /// source. **Neither is a framing choice; both are a fault upstream**, and a
+    /// clamp would hide it behind a picture that is almost right.
+    #[must_use]
+    pub fn new(x: f32, y: f32, width: f32, height: f32) -> Option<Self> {
+        let candidate = Self {
+            x,
+            y,
+            width,
+            height,
+        };
+        candidate.is_valid().then_some(candidate)
+    }
+
+    /// Whether this rectangle names a region of a source.
+    ///
+    /// 🔴 **`apply` calls this, and that is not belt and braces.** A `Crop` reaches
+    /// the document from a command log or from an MCP client, and `serde` builds it
+    /// by writing the fields, never through [`Crop::new`]. The constructor guards
+    /// the code path; this guards the data path.
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        let finite = self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite();
+        finite
+            && self.width > 0.0
+            && self.height > 0.0
+            && self.x >= -Self::EDGE_SLACK
+            && self.y >= -Self::EDGE_SLACK
+            && self.x + self.width <= 1.0 + Self::EDGE_SLACK
+            && self.y + self.height <= 1.0 + Self::EDGE_SLACK
+    }
+
+    /// Whether it keeps the whole frame.
+    ///
+    /// The project file leaves the field out when this is true, so a document
+    /// written before crops existed reads back the same.
+    #[must_use]
+    pub fn is_whole(&self) -> bool {
+        *self == Self::WHOLE
+    }
+
+    /// The left edge, across the source.
+    #[must_use]
+    pub const fn x(self) -> f32 {
+        self.x
+    }
+
+    /// The top edge, down the source.
+    #[must_use]
+    pub const fn y(self) -> f32 {
+        self.y
+    }
+
+    /// How much of the source width it keeps.
+    #[must_use]
+    pub const fn width(self) -> f32 {
+        self.width
+    }
+
+    /// How much of the source height it keeps.
+    #[must_use]
+    pub const fn height(self) -> f32 {
+        self.height
+    }
+
+    /// The right edge. The renderer reads this as a `u` coordinate.
+    #[must_use]
+    pub fn right(self) -> f32 {
+        self.x + self.width
+    }
+
+    /// The bottom edge. The renderer reads this as a `v` coordinate.
+    #[must_use]
+    pub fn bottom(self) -> f32 {
+        self.y + self.height
+    }
+
+    /// Width over height of what the crop keeps, given the source shape.
+    ///
+    /// `TASK-0502` needs it to fit the cut region instead of the whole frame.
+    /// Returns `None` when the source has no size.
+    #[must_use]
+    pub fn aspect_of(self, source: (u32, u32)) -> Option<f32> {
+        let (w, h) = source;
+        if w == 0 || h == 0 || self.height <= 0.0 {
+            return None;
+        }
+        let kept_w = self.width * w as f32;
+        let kept_h = self.height * h as f32;
+        (kept_h > 0.0).then_some(kept_w / kept_h)
+    }
+}
+
 /// One piece of picture or sound on a track.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Clip {
@@ -295,6 +442,15 @@ pub struct Clip {
     /// A framing that only one aspect uses. Absent means "use `transform`".
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     per_aspect: BTreeMap<Aspect, Transform>,
+    /// The part of the source this clip shows. The whole frame by default.
+    #[serde(default, skip_serializing_if = "Crop::is_whole")]
+    crop: Crop,
+    /// A crop that only one aspect uses. Absent means "use `crop`".
+    ///
+    /// 🔑 **The wide cut and the tall cut frame the same source differently**, and
+    /// that is the whole reason this map exists next to `per_aspect`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    crop_per_aspect: BTreeMap<Aspect, Crop>,
     /// Kept sorted by property, then by tick. Nothing reads it yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keyframes: Vec<Keyframe>,
@@ -439,6 +595,40 @@ impl Clip {
     #[must_use]
     pub fn override_for(&self, aspect: Aspect) -> Option<Transform> {
         self.per_aspect.get(&aspect).copied()
+    }
+
+    /// The part of the source that every aspect shows unless it overrides it.
+    #[must_use]
+    pub const fn crop(&self) -> Crop {
+        self.crop
+    }
+
+    /// The part of the source one aspect shows.
+    ///
+    /// 🔑 **This is the fallback that makes the two camera layout one edit.** A
+    /// clip cut once works in both files. A clip that needs a tighter frame for
+    /// the tall cut carries an override for `Portrait` alone, and the wide cut
+    /// never changes.
+    #[must_use]
+    pub fn crop_for(&self, aspect: Aspect) -> Crop {
+        self.crop_per_aspect
+            .get(&aspect)
+            .copied()
+            .unwrap_or(self.crop)
+    }
+
+    /// The crop override for one aspect, and `None` when the aspect uses the base.
+    ///
+    /// [`Clip::crop_for`] answers "what do I show". This one answers "is there an
+    /// override", which is what undo has to put back.
+    #[must_use]
+    pub fn crop_override_for(&self, aspect: Aspect) -> Option<Crop> {
+        self.crop_per_aspect.get(&aspect).copied()
+    }
+
+    /// The aspects that carry a crop override today.
+    pub fn cropped_aspects(&self) -> impl Iterator<Item = Aspect> + '_ {
+        self.crop_per_aspect.keys().copied()
     }
 }
 
@@ -678,6 +868,8 @@ impl Clip {
             fit: FitMode::default(),
             transform: Transform::default(),
             per_aspect: BTreeMap::new(),
+            crop: Crop::WHOLE,
+            crop_per_aspect: BTreeMap::new(),
             keyframes: Vec::new(),
         }
     }
@@ -738,6 +930,21 @@ impl Clip {
             }
             None => {
                 self.per_aspect.remove(&aspect);
+            }
+        }
+    }
+
+    pub(crate) fn set_crop(&mut self, crop: Crop) {
+        self.crop = crop;
+    }
+
+    pub(crate) fn set_crop_for(&mut self, aspect: Aspect, crop: Option<Crop>) {
+        match crop {
+            Some(c) => {
+                self.crop_per_aspect.insert(aspect, c);
+            }
+            None => {
+                self.crop_per_aspect.remove(&aspect);
             }
         }
     }

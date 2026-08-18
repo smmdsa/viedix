@@ -27,7 +27,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::edl::{
-    Clip, ClipId, ClipSource, Document, Ease, FitMode, Keyframe, Prop, TextStyle, TrackId,
+    Clip, ClipId, ClipSource, Crop, Document, Ease, FitMode, Keyframe, Prop, TextStyle, TrackId,
     TrackKind, Transform, Value,
 };
 use crate::time::{Rational, Ticks};
@@ -125,6 +125,21 @@ pub enum Cmd {
         aspect: Option<crate::edl::Aspect>,
         /// The framing. `None` removes an override.
         transform: Option<Transform>,
+    },
+    /// Set the part of the SOURCE a clip shows, for every aspect or for one.
+    ///
+    /// 🔴 **This is not [`Cmd::SetTransform`], and the two answer different
+    /// questions.** `SetTransform` moves the clip on the canvas. This one decides
+    /// which part of the source lands on the canvas at all, and it is the field
+    /// that makes one source into two cameras.
+    SetCrop {
+        /// The clip.
+        clip: ClipId,
+        /// `None` sets the crop that both cuts share.
+        aspect: Option<crate::edl::Aspect>,
+        /// The rectangle. `None` removes an override, or resets the shared crop
+        /// to the whole frame.
+        crop: Option<Crop>,
     },
     /// Set what a clip does with the space it does not fill.
     SetFit {
@@ -225,6 +240,19 @@ pub enum EditError {
     /// The command needs a file clip and got a text clip.
     #[error("clip {0:?} draws text, and this command needs a clip that reads a file")]
     NotAMediaClip(ClipId),
+    /// The crop names no region of a source.
+    ///
+    /// 🔑 **It carries text, not a [`Crop`].** `EditError` is `Eq` so a test can
+    /// compare two of them, and a `Crop` holds `f32`, which is not. An error is
+    /// read by a person; it is not a place to keep the value.
+    #[error(
+        "the crop {rect} is not a region of a source. A crop must have an area, \
+         and it must stay inside 0.0 to 1.0. The clip kept what it had"
+    )]
+    BadCrop {
+        /// The rectangle that was asked for, written out.
+        rect: String,
+    },
     /// The timebase is not a frame rate.
     #[error(
         "the timebase {timebase} is not a frame rate, because a rate must be \
@@ -340,6 +368,57 @@ impl Document {
                 let before = target.start();
                 target.set_start(to);
                 Ok(Undo(Cmd::MoveClip { clip, to: before }))
+            }
+
+            Cmd::SetCrop { clip, aspect, crop } => {
+                // 🔴 Validate BEFORE the clip is found, and before anything moves.
+                // A crop arrives from a command log or an MCP client, and `serde`
+                // writes the fields without ever calling `Crop::new`.
+                if let Some(asked) = crop
+                    && !asked.is_valid()
+                {
+                    return Err(EditError::BadCrop {
+                        rect: format!(
+                            "x {} y {} w {} h {}",
+                            asked.x(),
+                            asked.y(),
+                            asked.width(),
+                            asked.height()
+                        ),
+                    });
+                }
+                // A text clip has no source, so it has nothing to cut.
+                let is_media = self
+                    .clip(clip)
+                    .map(|(_, c)| matches!(c.source(), ClipSource::Media { .. }));
+                match is_media {
+                    None => return Err(EditError::NoSuchClip(clip)),
+                    Some(false) => return Err(EditError::NotAMediaClip(clip)),
+                    Some(true) => {}
+                }
+                let target = self.clip_mut(clip).ok_or(EditError::NoSuchClip(clip))?;
+                match aspect {
+                    None => {
+                        let before = target.crop();
+                        // Removing the shared crop has no meaning: every clip
+                        // shows something. Treat it as a reset to the whole frame.
+                        target.set_crop(crop.unwrap_or(Crop::WHOLE));
+                        Ok(Undo(Cmd::SetCrop {
+                            clip,
+                            aspect: None,
+                            crop: Some(before),
+                        }))
+                    }
+                    Some(one) => {
+                        let before = target.crop_override_for(one);
+                        target.set_crop_for(one, crop);
+                        Ok(Undo(Cmd::SetCrop {
+                            clip,
+                            aspect: Some(one),
+                            crop: before,
+                        }))
+                    }
+                }
             }
 
             Cmd::SetFit { clip, fit } => {
@@ -749,7 +828,7 @@ mod tests {
             .copied()
             .unwrap_or_else(|| doc_last_track(doc));
 
-        match rng.below(10) {
+        match rng.below(11) {
             0 => Cmd::AddClip {
                 track,
                 source: PathBuf::from("footage/extra.mp4"),
@@ -810,6 +889,25 @@ mod tests {
             },
             7 => match clip {
                 Some(clip) => Cmd::RemoveClip { clip },
+                None => Cmd::Batch(Vec::new()),
+            },
+            9 => match clip {
+                Some(clip) => Cmd::SetCrop {
+                    clip,
+                    aspect: if rng.below(2) == 0 {
+                        None
+                    } else {
+                        Some(Aspect::Portrait)
+                    },
+                    // 🔴 Two of these four are INVALID on purpose. A refusal must
+                    // leave the clip alone, and the fuzz asserts that below.
+                    crop: [
+                        Crop::new(0.25, 0.0, 0.5, 1.0),
+                        Crop::new(0.0, 0.0, 1.0, 1.0),
+                        Crop::new(0.5, 0.5, 0.9, 0.9),
+                        Crop::new(0.0, 0.0, 0.0, 0.5),
+                    ][rng.below(4)],
+                },
                 None => Cmd::Batch(Vec::new()),
             },
             8 => Cmd::SetTimebase {
@@ -1367,6 +1465,202 @@ mod tests {
                 "{rate} does not divide 90000"
             );
         }
+    }
+
+    // ---- TASK-0501. The clip says which part of the source it shows. ----
+
+    /// Build a project with one media clip, and hand back its id.
+    fn a_clip() -> (Document, ClipId) {
+        let doc = a_project();
+        let id = doc.tracks()[0].clips()[0].id();
+        (doc, id)
+    }
+
+    /// 🔑 A clip with no crop shows the whole frame, and writes nothing.
+    #[test]
+    fn a_clip_with_no_crop_shows_the_whole_frame() {
+        let (doc, id) = a_clip();
+        let (_, clip) = doc.clip(id).expect("the clip must be there");
+        assert_eq!(clip.crop(), Crop::WHOLE);
+        assert_eq!(clip.crop_for(Aspect::Portrait), Crop::WHOLE);
+        assert_eq!(clip.crop_override_for(Aspect::Portrait), None);
+        assert!(clip.crop().is_whole());
+        assert_eq!(clip.cropped_aspects().count(), 0);
+    }
+
+    /// The tall cut frames the source differently, and the wide cut does not move.
+    #[test]
+    fn an_override_changes_one_aspect_and_leaves_the_other() {
+        let (mut doc, id) = a_clip();
+        let tall = Crop::new(0.3, 0.0, 0.4, 1.0).expect("a valid crop");
+        doc.apply(Cmd::SetCrop {
+            clip: id,
+            aspect: Some(Aspect::Portrait),
+            crop: Some(tall),
+        })
+        .expect("the crop must be set");
+
+        let (_, clip) = doc.clip(id).expect("the clip must be there");
+        assert_eq!(clip.crop_for(Aspect::Portrait), tall);
+        assert_eq!(
+            clip.crop_for(Aspect::Landscape),
+            Crop::WHOLE,
+            "the wide cut moved when only the tall one was set"
+        );
+    }
+
+    /// 🔴 The `Done when` of TASK-0501: the inverse restores what was there.
+    #[test]
+    fn the_undo_of_a_crop_restores_what_was_there() {
+        let (mut doc, id) = a_clip();
+        let first = Crop::new(0.1, 0.1, 0.5, 0.5).expect("a valid crop");
+        let second = Crop::new(0.0, 0.25, 1.0, 0.5).expect("a valid crop");
+
+        let undo_first = doc
+            .apply(Cmd::SetCrop {
+                clip: id,
+                aspect: None,
+                crop: Some(first),
+            })
+            .expect("the first crop must be set");
+        let undo_second = doc
+            .apply(Cmd::SetCrop {
+                clip: id,
+                aspect: None,
+                crop: Some(second),
+            })
+            .expect("the second crop must be set");
+
+        doc.apply(undo_second.0).expect("the undo must run");
+        assert_eq!(doc.clip(id).expect("the clip").1.crop(), first);
+        doc.apply(undo_first.0).expect("the undo must run");
+        assert_eq!(doc.clip(id).expect("the clip").1.crop(), Crop::WHOLE);
+    }
+
+    /// Undoing an override must REMOVE it, not write the base crop into it.
+    #[test]
+    fn the_undo_of_an_override_removes_it_instead_of_freezing_it() {
+        let (mut doc, id) = a_clip();
+        let tall = Crop::new(0.3, 0.0, 0.4, 1.0).expect("a valid crop");
+        let undo = doc
+            .apply(Cmd::SetCrop {
+                clip: id,
+                aspect: Some(Aspect::Portrait),
+                crop: Some(tall),
+            })
+            .expect("the crop must be set");
+        doc.apply(undo.0).expect("the undo must run");
+
+        let (_, clip) = doc.clip(id).expect("the clip must be there");
+        assert_eq!(
+            clip.crop_override_for(Aspect::Portrait),
+            None,
+            "the override survived its own undo, so the clip stopped following \
+             the base crop"
+        );
+        assert_eq!(clip.cropped_aspects().count(), 0);
+    }
+
+    /// A rectangle with no area and one that leaves the source are both refused.
+    #[test]
+    fn a_crop_that_names_no_region_is_refused_and_the_clip_stays() {
+        let (mut doc, id) = a_clip();
+        // The constructor refuses them.
+        assert_eq!(Crop::new(0.0, 0.0, 0.0, 0.5), None, "no width");
+        assert_eq!(Crop::new(0.0, 0.0, 0.5, 0.0), None, "no height");
+        assert_eq!(Crop::new(0.6, 0.0, 0.5, 1.0), None, "past the right edge");
+        assert_eq!(Crop::new(0.0, 0.6, 1.0, 0.5), None, "past the bottom edge");
+        assert_eq!(Crop::new(-0.1, 0.0, 0.5, 0.5), None, "before the left edge");
+        assert_eq!(Crop::new(0.0, 0.0, f32::NAN, 0.5), None, "not a number");
+
+        // 🔴 And `apply` refuses one that `serde` could have built by hand, since
+        // a command arrives from a log or from an MCP client.
+        let smuggled: Crop = serde_json::from_str(r#"{"x":0.0,"y":0.0,"width":2.0,"height":1.0}"#)
+            .expect("serde writes the fields without asking the constructor");
+        let error = doc
+            .apply(Cmd::SetCrop {
+                clip: id,
+                aspect: None,
+                crop: Some(smuggled),
+            })
+            .expect_err("a crop wider than its source must be refused");
+        assert!(matches!(error, EditError::BadCrop { .. }));
+        assert_eq!(
+            doc.clip(id).expect("the clip").1.crop(),
+            Crop::WHOLE,
+            "a refused crop changed the clip"
+        );
+    }
+
+    /// A text clip carries no source, so it has nothing to cut.
+    #[test]
+    fn a_text_clip_cannot_be_cropped() {
+        let mut doc = a_project();
+        let track = doc.tracks()[0].id();
+        doc.apply(Cmd::AddText {
+            track,
+            text: "a caption".to_owned(),
+            at: Ticks::from_secs(40),
+            duration: Ticks::from_secs(2),
+            style: TextStyle::default(),
+        })
+        .expect("the text must be added");
+        let text = doc.tracks()[0]
+            .clips()
+            .iter()
+            .find(|c| c.text().is_some())
+            .expect("the text clip must be there")
+            .id();
+
+        let error = doc
+            .apply(Cmd::SetCrop {
+                clip: text,
+                aspect: None,
+                crop: Crop::new(0.0, 0.0, 0.5, 0.5),
+            })
+            .expect_err("a text clip must refuse a crop");
+        assert!(matches!(error, EditError::NotAMediaClip(_)));
+    }
+
+    /// The whole frame is not written to the file, so an old project reads back
+    /// exactly as it was.
+    #[test]
+    fn a_crop_of_the_whole_frame_leaves_no_trace_in_the_json() {
+        let (mut doc, id) = a_clip();
+        let plain = serde_json::to_string(&doc).expect("the document must serialize");
+        assert!(
+            !plain.contains("crop"),
+            "an untouched clip wrote a crop into the file"
+        );
+
+        doc.apply(Cmd::SetCrop {
+            clip: id,
+            aspect: None,
+            crop: Crop::new(0.25, 0.0, 0.5, 1.0),
+        })
+        .expect("the crop must be set");
+        let cut = serde_json::to_string(&doc).expect("the document must serialize");
+        assert!(cut.contains("crop"), "a real crop was not written");
+
+        let back: Document = serde_json::from_str(&cut).expect("it must load again");
+        assert_eq!(back, doc, "the project changed across a save and a load");
+        assert_eq!(
+            back.clip(id).expect("the clip").1.crop(),
+            Crop::new(0.25, 0.0, 0.5, 1.0).expect("a valid crop")
+        );
+    }
+
+    /// The shape of what a crop keeps, which `TASK-0502` needs to fit it.
+    #[test]
+    fn the_crop_reports_the_shape_of_what_it_keeps() {
+        // The middle half of a 1920x1080 frame is 960x1080, which is taller than
+        // it is wide. That is the vertical camera of EP-05, from a wide source.
+        let middle = Crop::new(0.25, 0.0, 0.5, 1.0).expect("a valid crop");
+        let ratio = middle.aspect_of((1920, 1080)).expect("a real size");
+        assert!((ratio - 960.0 / 1080.0).abs() < 1e-6, "got {ratio}");
+        assert_eq!(middle.right(), 0.75);
+        assert_eq!(middle.bottom(), 1.0);
+        assert_eq!(Crop::WHOLE.aspect_of((0, 1080)), None);
     }
 
     /// The bus is still the only way in: the command a source asks for is a

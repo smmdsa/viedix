@@ -23,7 +23,7 @@ pub mod time;
 
 pub use cmd::{Cmd, EditError, Undo, UndoStack};
 pub use edl::{
-    Aspect, Clip, ClipId, ClipSource, Document, Ease, FitMode, Keyframe, Prop, TextAlign,
+    Aspect, Clip, ClipId, ClipSource, Crop, Document, Ease, FitMode, Keyframe, Prop, TextAlign,
     TextStyle, Track, TrackId, TrackKind, Transform, Value,
 };
 pub use project::{FILE_VERSION, ProjectError};
