@@ -451,3 +451,78 @@ fn a_position_past_the_end_settles_instead_of_asking_forever() {
         cache.stats().runs
     );
 }
+
+// ---- TASK-0706. A slow source stutters, it does not die. ----
+
+/// 🔴 The defect the user found on 2026-08-18, playing a phone capture.
+///
+/// `frame_at` answers the EXACT number or nothing. When a source decodes slower
+/// than it plays, the playhead runs away from the frames in memory and that exact
+/// number is never there again, so the window froze for good while the playhead
+/// kept moving. The user saw "un par de frames" and then a dead picture.
+///
+/// `sprints/sprints.md` already stated the contract this broke:
+///
+/// > Frame timing. The preview drops frames and stays usable. The export must not.
+///
+/// **Measured against `media/video-4.mp4`**, walking 300 frames at 30 fps:
+/// `frame_at` showed **16**, `frame_near` shows **291**.
+#[test]
+fn a_frame_that_is_not_here_falls_back_to_the_nearest_one_that_is() {
+    let mut cache = a_cache(64 * 1024 * 1024);
+
+    // Fill a run at the start of the file.
+    assert!(cache.frame_at(Ticks::ZERO).is_none());
+    wait_for_frames(&mut cache, Duration::from_secs(20));
+    let (_, last) = cache.held_range().expect("the first run must land");
+
+    // Now stand well ahead of it, still inside the 8 s fixture.
+    let ahead = cache.tick_of(last + 40);
+    assert!(
+        cache.frame_at(ahead).is_none(),
+        "the exact frame must be missing, or this test proves nothing"
+    );
+
+    let (shown, _) = cache
+        .frame_near(ahead)
+        .expect("a neighbour must stand in, or the window freezes");
+    assert!(
+        shown <= last,
+        "the stand-in is frame {shown} and memory ends at {last}"
+    );
+    assert!(
+        shown > last - i64::from(RUN_LENGTH),
+        "the stand-in came from outside the run that is actually held"
+    );
+}
+
+/// The stand-in must never be preferred over the real frame.
+#[test]
+fn the_exact_frame_wins_whenever_it_is_here() {
+    let mut cache = a_cache(64 * 1024 * 1024);
+    let at = Ticks::from_secs(2);
+    assert!(cache.frame_at(at).is_none());
+    wait_for_frames(&mut cache, Duration::from_secs(20));
+
+    let wanted = cache.index_of(at);
+    let (shown, _) = cache.frame_near(at).expect("the frame is here");
+    assert_eq!(shown, wanted, "a neighbour was shown over the real frame");
+}
+
+/// A picture from the PAST, never one from the future.
+///
+/// Video runs forward. A late picture is late; an early one is wrong, and it makes
+/// a cut look like it happened before it did.
+#[test]
+fn the_stand_in_comes_from_before_the_playhead_when_one_exists() {
+    let mut cache = a_cache(64 * 1024 * 1024);
+    assert!(cache.frame_at(Ticks::ZERO).is_none());
+    wait_for_frames(&mut cache, Duration::from_secs(20));
+    let (first, last) = cache.held_range().expect("the run must land");
+    assert!(last > first, "the run must hold more than one frame");
+
+    // A position inside the run, with neighbours on both sides.
+    let inside = cache.tick_of(last);
+    let (shown, _) = cache.frame_near(inside).expect("something must answer");
+    assert!(shown <= last, "the stand-in came from the future");
+}

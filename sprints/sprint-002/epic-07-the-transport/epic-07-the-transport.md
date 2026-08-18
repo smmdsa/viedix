@@ -65,6 +65,7 @@ for an export, and `sprints.md` already names the difference:
 | `TASK-0703` | Close the window without waiting for a decode | S | RUN | agent |
 | `TASK-0704` | Stop the release build from opening a console | XS | GLANCE | agent |
 | `TASK-0705` | Stop the cache asking forever past the end of a file | S | RUN | agent |
+| `TASK-0706` | Show the nearest frame so a slow source stutters instead of freezing | S | RUN | agent |
 
 ## Board
 
@@ -114,6 +115,46 @@ decodes slower than it plays still drops frames. `docs/BACKLOG.md` holds proxies
 🔴 **The same session found a defect this verdict does NOT cover:** the window
 takes 4 to 5 seconds to close. `TASK-0703` owns it. The user found it by closing
 the app, and no test in this repo was looking.
+
+### 2026-08-18 · `TASK-0703` · the window closes at once
+
+> "close cierra instantaneo muy bien"
+
+**Artifact checked: the release build on Windows, closed by the user.**
+
+**What a machine measured before the verdict**, three runs of each, whole process:
+
+```text
+VULKAN | DX12 | METAL   7,44 s · 8,52 s · 7,17 s
+DX12 only               1,85 s · 1,49 s · 1,40 s
+```
+
+🔴 **The first diagnosis was wrong and the trace corrected it.** The decode worker
+join was real and cost 446 ms. The other six seconds were the Vulkan loader
+unloading on Windows, AFTER `main` returned, where no trace of ours reaches.
+
+### 2026-08-18 · `TASK-0705` · the ffmpeg loop is gone
+
+> "no lag al mover"
+
+**Artifact checked: the running window, dragged by the user.**
+
+**What a machine measured before the verdict:** 20 asks for one position past the
+end of a file started 20 decodes, and now start 1.
+
+⛔ **The verdict covers the drag, not a 4K source.** No proxy exists.
+
+### 2026-08-18 · `EP-03` export, next to these
+
+> "el export se ve tambien bien sin problemas sin lag sin cuelgues el export esta
+> excelente"
+
+**Artifact checked: the exported files, played by the user.** Not a task of this
+epic, and recorded here because it was said in the same breath as the three above.
+
+🔴 **The same message found a defect none of these cover:** the phone capture plays
+a couple of frames in the PREVIEW and then the picture stops, while stepping frame
+by frame is clean. `TASK-0706` owns it.
 
 ## Out of scope
 

@@ -214,6 +214,41 @@ impl FrameCache {
         None
     }
 
+    /// The best picture for a position: the exact frame, or the nearest held one.
+    ///
+    /// It returns the frame AND the number it sits on, so a caller can tell what
+    /// is on screen from what was asked for.
+    ///
+    /// 🔴 **The PREVIEW may show a neighbour. The export may not**, and it does
+    /// not use this cache. `sprints/sprints.md` states the difference: the preview
+    /// drops frames and stays usable, the export must not drop one.
+    ///
+    /// 🔑 **Without this a slow source does not stutter, it DIES.** Measured on
+    /// 2026-08-18 against the phone capture: one run of 12 frames costs 341 ms and
+    /// covers 400 ms of video, so the decode never builds a lead. The playhead ran
+    /// away from the frames in memory, the exact number was never there again, and
+    /// the picture froze for good while the playhead kept moving. The user saw a
+    /// couple of frames and then a dead window.
+    ///
+    /// It prefers the newest frame AT OR BEFORE the position. Video runs forward:
+    /// a picture from the past is a late picture, and one from the future is the
+    /// wrong picture.
+    pub fn frame_near(&mut self, at: Ticks) -> Option<(i64, &Frame)> {
+        let index = self.index_of(at);
+        self.playhead = index;
+        if self.frames.contains_key(&index) {
+            self.stats.hits += 1;
+            return self.frames.get(&index).map(|frame| (index, frame));
+        }
+        self.stats.misses += 1;
+        self.request(index);
+        self.frames
+            .range(..index)
+            .next_back()
+            .or_else(|| self.frames.range(index..).next())
+            .map(|(number, frame)| (*number, frame))
+    }
+
     /// How many frames sit ready from a position forward, with no gap.
     ///
     /// 🔑 **A gap counts as the end.** Twenty frames with a hole at the third one

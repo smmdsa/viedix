@@ -299,26 +299,41 @@ impl Preview {
             cache.play_from(source_at);
         }
         self.lead = cache.ready_ahead(source_at);
-        let index = cache.index_of(source_at);
-        if self.shown.as_ref() == Some(&(path.clone(), index)) {
+        let wanted = cache.index_of(source_at);
+        let past_the_end = cache.past_the_end(source_at);
+
+        // 🔴 **Take the best picture available, not only the exact one.** A source
+        // that decodes slower than it plays used to freeze the window for good:
+        // the playhead ran away, the exact number was never in memory again, and
+        // nothing ever replaced the last texture. `sprints/sprints.md` says the
+        // preview drops frames and stays usable, and it did not. `TASK-0706`.
+        let Some((shown_index, frame)) = cache.frame_near(source_at) else {
+            if !past_the_end {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
             return;
-        }
-        if let Some(frame) = cache.frame_at(source_at) {
+        };
+
+        // 🔑 Upload only when the picture actually changed. One phone frame is
+        // 8,3 MB, and re-uploading it on every redraw would spend more on the bus
+        // than the decode spends on the file.
+        if self.shown.as_ref() != Some(&(path.clone(), shown_index)) {
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [frame.width as usize, frame.height as usize],
                 &frame.rgba,
             );
             self.colour = Some(frame.colour);
             self.texture = Some(ctx.load_texture("preview", image, egui::TextureOptions::LINEAR));
-            self.shown = Some((path, index));
-        } else if !cache.past_the_end(source_at) {
-            // The frame is on its way. Keep the last good picture, and come back.
-            //
-            // 🔴 **Only when it can still arrive.** Past the last picture of the
-            // file the answer will never come, and a window that asks to be woken
-            // for it never goes idle: 16 ms later it misses again, asks again, and
-            // drags at 60 wake-ups a second. The playhead lands there at the end
-            // of every play, so this was not a corner. `TASK-0705`.
+            self.shown = Some((path, shown_index));
+        }
+
+        // The picture on screen is a stand-in, so come back for the real one.
+        //
+        // 🔴 **Only while it can still arrive.** Past the last picture of the file
+        // the answer never comes, and a window that asks to be woken for it never
+        // goes idle: 16 ms later it misses again and drags at 60 wake-ups a
+        // second. The playhead lands there at the end of every play. `TASK-0705`.
+        if shown_index != wanted && !past_the_end {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
     }
