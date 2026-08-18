@@ -213,6 +213,33 @@ impl Preview {
         self.caches.values().map(FrameCache::bytes).sum()
     }
 
+    /// Drop every cache, one at a time, and time each one.
+    ///
+    /// 🔴 **One cache per source, and each one owns a decode worker.** Dropping
+    /// them together gives one number for four sources, and the slow one hides
+    /// inside it. `TASK-0703` needs to know WHICH source waits, because the answer
+    /// points at a file size, a codec, or a seek.
+    ///
+    /// The colour bars run on a thread of their own, which nobody joins. It is
+    /// listed here so a reader does not go looking for it.
+    pub fn close(&mut self) {
+        crate::trace::mark("  preview: dropping the caches");
+        for (path, cache) in std::mem::take(&mut self.caches) {
+            let frames = cache.len();
+            let busy = cache.is_busy();
+            drop(cache);
+            crate::trace::mark(&format!(
+                "    cache dropped: {} · {frames} frame(s) · decoding: {busy}",
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+            ));
+        }
+        self.texture = None;
+        self.bars_texture = None;
+        crate::trace::mark("  preview: textures released");
+    }
+
     /// Force a matrix, or go back to what the file says.
     ///
     /// Every frame in memory was read the other way, so the cache empties.

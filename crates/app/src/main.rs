@@ -14,6 +14,7 @@
 mod export_panel;
 mod preview;
 mod timeline;
+mod trace;
 mod transport;
 
 use eframe::egui;
@@ -218,7 +219,11 @@ fn main() -> eframe::Result<()> {
         wgpu_options,
         ..Default::default()
     };
-    eframe::run_native(
+    // 🔴 The trace starts BEFORE the window, so the startup cost is in the same
+    // file as the shutdown cost. `TASK-0703`: the user reports the window hangs
+    // on close, and the only way to name the step is to time every one of them.
+    trace::init();
+    let result = eframe::run_native(
         "vedit",
         options,
         Box::new(move |cc| {
@@ -234,7 +239,14 @@ fn main() -> eframe::Result<()> {
                 export_now: export_now.then(|| (panel_base.clone(), seconds_count)),
             })))
         }),
-    )
+    );
+    // 🔑 The gap between the last line of the editor and THIS one is `eframe`
+    // and `wgpu` tearing down. Nothing in this repo runs in it, so a long gap
+    // here points at the graphics device and not at our threads.
+    trace::mark("eframe::run_native returned");
+    trace::mark("main returns");
+    println!("trace written to {}", trace::path().display());
+    result
 }
 
 /// Print what a file IS, with the evidence behind every flag.
@@ -523,6 +535,9 @@ struct Editor {
     worst_frame_ms: f32,
     /// Redraws seen. The first few are startup and do not count.
     redraws: u32,
+    /// Whether the close was already traced. `close_requested` stays true for
+    /// every redraw after the click, and a mark per redraw would bury the gap.
+    close_traced: bool,
     /// Whether the shutter has been pressed already.
     asked_for_the_shot: bool,
 }
@@ -584,6 +599,7 @@ impl Editor {
             worst_frame_ms: 0.0,
             redraws: 0,
             asked_for_the_shot: false,
+            close_traced: false,
             transport: Transport::default(),
             play_on_start,
             play_started: false,
@@ -915,8 +931,35 @@ fn demo_project(sources: &[vedit_media::MediaInfo], repeat: usize) -> (Document,
     (doc, status)
 }
 
+/// Time the teardown of the window, field by field.
+///
+/// 🔴 **This is the measurement `TASK-0703` needs, and it cannot be a test.** The
+/// hang happens on the user's machine, with their files and their driver. The
+/// trace turns "it takes 4 or 5 seconds" into a step and a number.
+///
+/// The order is deliberate: the preview owns the decode workers, and the export
+/// panel owns a SECOND GPU device. Each one is dropped on its own line, so the
+/// gap between two lines names the one that waits.
+impl Drop for Editor {
+    fn drop(&mut self) {
+        trace::mark("Editor::drop begins");
+        // `take` moves the panel out and drops it here, alone, so its cost is its
+        // own line instead of a share of the whole struct.
+        drop(std::mem::take(&mut self.export));
+        trace::mark("  export panel dropped (it can hold a second GPU device)");
+        self.preview.close();
+        trace::mark("Editor::drop ends");
+    }
+}
+
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 🔴 The first line of the shutdown. Everything after it is teardown, and
+        // the user sees the window until the process ends.
+        if !self.close_traced && ctx.input(|i| i.viewport().close_requested()) {
+            self.close_traced = true;
+            trace::mark("close requested — the user clicked the X");
+        }
         let started = std::time::Instant::now();
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
