@@ -27,6 +27,14 @@ node tools/sprint.mjs start TASK-0104    # todo -> in-progress (git mv)
 node tools/sprint.mjs done  TASK-0104    # in-progress -> done (git mv)
 node tools/sprint.mjs back  TASK-0104    # in-progress -> todo (git mv)
 node tools/sprint.mjs check              # valida el árbol · exit 1 en rojo
+node tools/sprint.mjs help               # todos los comandos y todas las flags
+
+# Crear trabajo. NUNCA se escribe un .md de tarea a mano: el id lo COMPUTA la
+# herramienta, y el andamio queda marcado con TEMPLATE hasta que alguien lo escriba.
+node tools/sprint.mjs new task --epic EP-07 --title "..." --work S --eye RUN \
+     --after TASK-0702 --owner agent
+node tools/sprint.mjs new epic --sprint sprint-002 --title "..."
+node tools/sprint.mjs new sprint --title "..." 
 ```
 
 Todos aceptan `--json` menos los tres que mueven.

@@ -64,6 +64,12 @@ node tools/sprint.mjs board      # the committed work, computed from the tree
 node tools/sprint.mjs next       # the first task you can start now
 node tools/sprint.mjs eye        # built and not seen by a human
 node tools/sprint.mjs check      # validate the tree; exit 1 on any error
+node tools/sprint.mjs help       # every command and every flag
+
+# New work enters the board through the tool, never by hand. The id is computed.
+node tools/sprint.mjs new task --epic EP-07 --title "..." --work S --eye RUN
+node tools/sprint.mjs new epic --sprint sprint-002 --title "..."
+node tools/sprint.mjs new sprint --title "..."
 ```
 
 | artefact | answers |

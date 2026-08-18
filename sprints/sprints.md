@@ -11,6 +11,8 @@
 > node tools/sprint.mjs next       # the first task you can start now
 > node tools/sprint.mjs eye        # what waits on the user's eyes RIGHT NOW
 > node tools/sprint.mjs check      # validate the tree; exit 1 on any error
+> node tools/sprint.mjs new task  # scaffold work. The id is computed, never typed
+> node tools/sprint.mjs help      # every command and every flag
 > ```
 >
 > 🔴 **Never write progress into this file.** A stored number rots in silence, and
@@ -143,6 +145,38 @@ node tools/sprint.mjs back  TASK-0104     # in-progress -> todo
 A task is READY when it sits in `todo`, every task in its `blocked-by` list is
 done, and no open decision blocks it. `next` returns the first ready task, and it
 skips the rest with the reason.
+
+## How work enters the board
+
+**Never write a task file by hand.** The tool scaffolds it, and it holds two rules
+a person cannot hold reliably.
+
+```bash
+node tools/sprint.mjs new task --epic EP-07 --title "Close the window fast" \
+     --work S --eye RUN --after TASK-0702
+node tools/sprint.mjs new epic --sprint sprint-002 --title "The transport"
+node tools/sprint.mjs new sprint --title "Text and transitions"
+```
+
+🔑 **The id is COMPUTED, never typed.** A task takes the next free number in the
+block its epic owns: `EP-07` owns `TASK-0701` to `TASK-0799`. Two people who both
+type `TASK-0704` build a tree that `check` fails, and neither of them learns about
+it until the next scan.
+
+🔴 **A scaffold is not a task.** Every section lands with a `TEMPLATE` marker, and
+`check` warns while a marker is still there. **An empty task that reads as written
+is worse than a missing one, because the board counts it either way.** The warning
+is the only thing that tells the two apart.
+
+The scaffold writes the `Done when` section from the `eye` value, so the rule below
+never depends on somebody remembering it: a task with `GLANCE` or `RUN` gets a line
+naming the artifact and a line demanding the user's words.
+
+`new task` also puts the row in the epic sheet. The board computes from the tree, so
+that table is documentation, and a tool that added a task and left the sheet behind
+would make the sheet lie on its first day.
+
+Run `node tools/sprint.mjs help` for every flag.
 
 ## The sprints
 
