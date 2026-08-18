@@ -157,10 +157,14 @@ fn main() -> eframe::Result<()> {
                     std::process::exit(2);
                 }
             },
-            "--playhead" => match args.next().and_then(|s| s.parse::<i64>().ok()) {
-                Some(seconds) => playhead = Ticks::from_secs(seconds),
+            // 🔑 It takes a FRACTION, and that is not a nicety. `TASK-0705` is a
+            // defect that lives in the last 3 frames of a clip, 0,114 s wide.
+            // A flag in whole seconds cannot park a playhead inside it, so the
+            // defect could not be reproduced from the command line at all.
+            "--playhead" => match args.next().as_deref().and_then(seconds_to_ticks) {
+                Some(at) => playhead = at,
                 None => {
-                    eprintln!("--playhead needs whole seconds. Try: --playhead 47");
+                    eprintln!("--playhead needs seconds, whole or not. Try: --playhead 30.95");
                     std::process::exit(2);
                 }
             },
@@ -247,6 +251,40 @@ fn main() -> eframe::Result<()> {
     trace::mark("main returns");
     println!("trace written to {}", trace::path().display());
     result
+}
+
+/// Read a position in seconds, whole or decimal, into exact ticks.
+///
+/// 🔴 **It never builds an `f64`.** `CLAUDE.md` keeps floats off the timeline, and
+/// a command line flag is not an exception: the number it produces IS a timeline
+/// position. `30.95` becomes 2 785 500 ticks by integer arithmetic.
+///
+/// It reads at most six digits of a fraction, padded to that width, so the divisor
+/// is a constant and the digit count cannot change the answer.
+fn seconds_to_ticks(text: &str) -> Option<Ticks> {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with('-') {
+        return None;
+    }
+    let (whole, frac) = text.split_once('.').unwrap_or((text, ""));
+    let whole: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
+    if !frac.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let digits: String = frac.chars().take(6).collect();
+    let millionths: i64 = if digits.is_empty() {
+        0
+    } else {
+        format!("{digits:0<6}").parse().ok()?
+    };
+    let seconds = whole.checked_mul(vedit_core::TICKS_PER_SECOND)?;
+    Some(Ticks(
+        seconds + millionths * vedit_core::TICKS_PER_SECOND / 1_000_000,
+    ))
 }
 
 /// Print what a file IS, with the evidence behind every flag.
@@ -1417,5 +1455,34 @@ impl Editor {
             4.0,
             egui::Color32::from_rgb(235, 90, 80),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 🔴 A command line flag that names a timeline position is a timeline
+    /// position, so it obeys the rule: no `f64` ever reaches `Ticks`.
+    #[test]
+    fn a_position_reads_exactly_and_never_through_a_float() {
+        assert_eq!(seconds_to_ticks("0"), Some(Ticks::ZERO));
+        assert_eq!(seconds_to_ticks("47"), Some(Ticks::from_secs(47)));
+        // 30.95 s at 90000 ticks. 0,95 x 90000 is 85500 exactly.
+        assert_eq!(seconds_to_ticks("30.95"), Some(Ticks(30 * 90_000 + 85_500)));
+        // The digit count must not change the answer.
+        assert_eq!(seconds_to_ticks("1.5"), seconds_to_ticks("1.500000"));
+        assert_eq!(seconds_to_ticks("1.5"), Some(Ticks(135_000)));
+        // A fraction with no whole part, and a whole with a bare point.
+        assert_eq!(seconds_to_ticks(".5"), Some(Ticks(45_000)));
+        assert_eq!(seconds_to_ticks("2."), Some(Ticks::from_secs(2)));
+    }
+
+    /// A flag that cannot be read must be refused, never guessed at.
+    #[test]
+    fn a_position_that_is_not_a_position_is_refused() {
+        for bad in ["", "  ", "-1", "-0.5", "abc", "1.2.3", "1.x", "one"] {
+            assert_eq!(seconds_to_ticks(bad), None, "{bad:?} was accepted");
+        }
     }
 }

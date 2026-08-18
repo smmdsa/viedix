@@ -90,6 +90,14 @@ pub struct FrameCache {
     worker: Option<JoinHandle<()>>,
     /// A request is out, so a second one for the same place is waste.
     in_flight: Option<i64>,
+    /// The first frame number that answered with nothing. The file ends here.
+    ///
+    /// 🔴 **Without this the cache asks a dead question forever.** A playhead past
+    /// the last picture misses, asks, gets an empty run, and the next redraw asks
+    /// again: about 60 ffmpeg processes a second, measured on 2026-08-18. The
+    /// export never had this defect, because `SourceReader` carries the same
+    /// field. `TASK-0705`.
+    ended_at: Option<i64>,
     /// The last error the worker reported.
     error: Option<String>,
     stats: CacheStats,
@@ -128,6 +136,7 @@ impl FrameCache {
             results,
             worker,
             in_flight: None,
+            ended_at: None,
             error: None,
             stats: CacheStats::default(),
         }
@@ -154,6 +163,14 @@ impl FrameCache {
             match self.results.try_recv() {
                 Ok(Ok(frames)) => {
                     self.stats.runs += 1;
+                    // 🔴 An EMPTY run is an answer, not a failure. It says the
+                    // file holds no picture from there on. Recording it is what
+                    // stops the next redraw from asking the same dead question.
+                    if frames.is_empty() {
+                        if let Some(asked) = self.in_flight {
+                            self.ended_at = Some(self.ended_at.map_or(asked, |end| end.min(asked)));
+                        }
+                    }
                     for frame in frames {
                         let index = frame.at.to_frame(self.fps);
                         self.insert(index, frame);
@@ -247,10 +264,29 @@ impl FrameCache {
         self.request(index);
     }
 
+    /// Whether a position sits past the last picture of the file.
+    ///
+    /// 🔑 **It answers "there is no frame there and there never will be", which is
+    /// not the same as "not yet".** The window needs the difference: it asks to be
+    /// woken 16 ms later for the second one, and a window woken for an answer that
+    /// cannot come never goes idle.
+    ///
+    /// It answers `false` until an empty run proves an end. The cache measures the
+    /// file; it never reads a duration and believes it.
+    #[must_use]
+    pub fn past_the_end(&self, at: Ticks) -> bool {
+        self.ended_at.is_some_and(|end| self.index_of(at) >= end)
+    }
+
     /// Ask the worker for a run that starts at a frame number.
     fn request(&mut self, index: i64) {
         // A request is already out for this run. Asking again buys nothing.
         if self.in_flight == Some(index) {
+            return;
+        }
+        // The file already answered with nothing from here on. Asking again buys
+        // one ffmpeg process and the same empty answer.
+        if self.ended_at.is_some_and(|end| index >= end) {
             return;
         }
         let from = self.tick_of(index);
@@ -397,6 +433,9 @@ impl FrameCache {
         self.frames.clear();
         self.bytes = 0;
         self.in_flight = None;
+        // A new colour re-reads the file, so what it measured about the end is
+        // measured again.
+        self.ended_at = None;
     }
 
     /// How the frames in memory are being read.

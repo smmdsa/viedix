@@ -428,3 +428,26 @@ fn dropping_busy_caches_does_not_wait_for_the_decode() {
          this long after the user clicks close, and a redraw is 16 ms"
     );
 }
+
+/// 🔴 Does a position PAST THE END of a file settle, or does it ask forever?
+#[test]
+fn a_position_past_the_end_settles_instead_of_asking_forever() {
+    let mut cache = a_cache(64 * 1024 * 1024);
+    // The fixture runs 8 s. Sit one second past its end, the way a playhead does
+    // in the last frames of a clip whose container outlasts its picture.
+    let past = Ticks::from_secs(9);
+
+    for _ in 0..20 {
+        let _ = cache.frame_at(past);
+        wait_for_frames(&mut cache, Duration::from_millis(400));
+        cache.poll();
+    }
+    println!("runs after 20 asks past the end: {}", cache.stats().runs);
+    println!("misses: {}", cache.stats().misses);
+    assert!(
+        cache.stats().runs <= 2,
+        "the cache ran {} decodes for one position past the end of the file. \
+         Every redraw starts another ffmpeg process, forever",
+        cache.stats().runs
+    );
+}

@@ -64,6 +64,7 @@ for an export, and `sprints.md` already names the difference:
 | `TASK-0702` | Keep the cache ahead of the playhead | M | RUN | agent |
 | `TASK-0703` | Close the window without waiting for a decode | S | RUN | agent |
 | `TASK-0704` | Stop the release build from opening a console | XS | GLANCE | agent |
+| `TASK-0705` | Stop the cache asking forever past the end of a file | S | RUN | agent |
 
 ## Board
 

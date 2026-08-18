@@ -311,8 +311,14 @@ impl Preview {
             self.colour = Some(frame.colour);
             self.texture = Some(ctx.load_texture("preview", image, egui::TextureOptions::LINEAR));
             self.shown = Some((path, index));
-        } else {
+        } else if !cache.past_the_end(source_at) {
             // The frame is on its way. Keep the last good picture, and come back.
+            //
+            // 🔴 **Only when it can still arrive.** Past the last picture of the
+            // file the answer will never come, and a window that asks to be woken
+            // for it never goes idle: 16 ms later it misses again, asks again, and
+            // drags at 60 wake-ups a second. The playhead lands there at the end
+            // of every play, so this was not a corner. `TASK-0705`.
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
     }
