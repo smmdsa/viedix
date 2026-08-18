@@ -945,6 +945,44 @@ llevan `#[ignore]` con el comando que los corre de verdad:
 a todos los demás del workspace**, que es peor. Se corren en Windows, que es donde
 `D4` dice que se ejecuta, y ahí pasan los cinco sobre una RTX 3070 Ti.
 
+### 🔴 Pedir Vulkan en Windows cuesta 6 segundos AL SALIR, no al entrar
+
+**Medido el 2026-08-18, build release de Windows, tres corridas de cada una:**
+
+```text
+VULKAN | DX12 | METAL   7,44 s · 8,52 s · 7,17 s   (proceso completo)
+DX12 solo               1,85 s · 1,49 s · 1,40 s
+```
+
+El `Instance` de wgpu nombraba los tres backends, así que en Windows cargaba el
+loader de Vulkan con todos los ICD y capas instalados en la máquina. Descargarlos
+en `DLL_PROCESS_DETACH` costaba los seis segundos. **No se paga al abrir: se paga
+al cerrar**, que es donde nadie mira.
+
+La lista existía porque WSLg necesita Vulkan, y nunca se separó por sistema
+operativo. Ahora es uno por sistema: DX12 en Windows, Metal en macOS, Vulkan en el
+resto.
+
+⚠️ **`std::process::exit` NO lo arregla, y se probó.** La demora está en el runtime
+de C descargando DLLs, y `exit` también hace eso.
+
+⛔ **Lo que NO era, y cada uno se midió en vez de suponerse:** el puente WSL a
+Windows (0,03 s con un programa que no hace nada), las probes (1,1 s por cuatro
+archivos) y los workers de decode — la demora es la misma sin ningún media.
+
+### 🔴 Una traza propia no puede medir lo que pasa después de `main`
+
+**El caso del 2026-08-18.** El user reportó 7 a 8 segundos para cerrar. La traza de
+`crates/app/src/trace.rs` decía que el cierre entero tardaba **74 ms**, y su última
+línea, `main returns`, caía en 1531 ms. El proceso vivía 7440 ms.
+
+**Las dos cosas eran ciertas.** Todo lo que este repo puede instrumentar ya había
+ocurrido; el hueco estaba *después* de que `main` retornara.
+
+🔑 **La lección operativa: cuando la instrumentación propia dice "rápido" y el user
+dice "lento", los dos tienen razón y falta un reloj afuera del proceso.**
+`/usr/bin/time` sobre el ejecutable fue lo que lo encontró, en una medición.
+
 ### La ventana de WSLg se pone inestable después de muchos arranques
 
 **Observado el 2026-08-16.** Tras abrir y matar unas diez ventanas en pocos minutos

@@ -211,8 +211,13 @@ fn main() -> eframe::Result<()> {
     // the list means the Windows native build still picks the right one there.
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
-        setup.instance_descriptor.backends =
-            wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL;
+        setup.instance_descriptor.backends = if cfg!(target_os = "windows") {
+            wgpu::Backends::DX12
+        } else if cfg!(target_os = "macos") {
+            wgpu::Backends::METAL
+        } else {
+            wgpu::Backends::VULKAN
+        };
     }
 
     let options = eframe::NativeOptions {
@@ -227,10 +232,14 @@ fn main() -> eframe::Result<()> {
     // file as the shutdown cost. `TASK-0703`: the user reports the window hangs
     // on close, and the only way to name the step is to time every one of them.
     trace::init();
+    trace::mark("arguments read — asking eframe for a window and a GPU");
     let result = eframe::run_native(
         "vedit",
         options,
         Box::new(move |cc| {
+            // 🔑 The gap since the mark above belongs to winit and wgpu: the
+            // window, the adapter and the device. Nothing in this repo runs in it.
+            trace::mark("window and GPU are ready — building the editor");
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             Ok(Box::new(Editor::new(Startup {
                 shot: shot.clone(),
@@ -613,15 +622,25 @@ impl Editor {
         // so no probe ever runs on the UI thread.
         let probed: Vec<vedit_media::MediaInfo> = media_sources()
             .iter()
-            .filter_map(|path| match vedit_media::probe(path) {
-                Ok(info) => Some(info),
-                Err(error) => {
-                    eprintln!("cannot read {}: {error}", path.display());
-                    None
+            .filter_map(|path| {
+                let answer = vedit_media::probe(path);
+                trace::mark(&format!(
+                    "  probed {}",
+                    path.file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                ));
+                match answer {
+                    Ok(info) => Some(info),
+                    Err(error) => {
+                        eprintln!("cannot read {}: {error}", path.display());
+                        None
+                    }
                 }
             })
             .collect();
         let (document, status) = demo_project(&probed, repeat);
+        trace::mark("  project built");
         // The scrub steps on the project grid, not on what a file declares.
         let grid = document.timebase();
         let mut view = TimelineView::default();
@@ -654,14 +673,18 @@ impl Editor {
             export_started: false,
             probed: probed.clone(),
             preview: {
-                let mut preview = Preview::new(probed, colour_bars(), grid);
+                let bars = colour_bars();
+                trace::mark("  colour bars located");
+                let mut preview = Preview::new(probed, bars, grid);
                 preview.force(matrix);
+                trace::mark("  preview built (one cache and one worker per source)");
                 preview
             },
         };
         if cut_on_start {
             editor.cut_at_the_playhead();
         }
+        trace::mark("editor built — eframe takes over");
         editor
     }
 
@@ -994,6 +1017,12 @@ impl eframe::App for Editor {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 🔴 The first line of the shutdown. Everything after it is teardown, and
         // the user sees the window until the process ends.
+        // 🔴 The first redraw is when the window becomes a window. Everything
+        // before it is startup, and a person staring at a frozen frame cannot
+        // tell startup from a hang.
+        if self.redraws == 0 {
+            trace::mark("first redraw — the window is live");
+        }
         if !self.close_traced && ctx.input(|i| i.viewport().close_requested()) {
             self.close_traced = true;
             trace::mark("close requested — the user clicked the X");
