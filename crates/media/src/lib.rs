@@ -24,7 +24,7 @@ pub use audio::{
     AudioError, AudioReport, AudioSpan, EXPORT_SAMPLE_RATE, mux, render_timeline, samples_for,
     ticks_for,
 };
-pub use cache::{CacheStats, DEFAULT_BYTE_CAP, FrameCache, RUN_LENGTH};
+pub use cache::{CacheStats, DEFAULT_BYTE_CAP, FrameCache, PREFETCH_BELOW, RUN_LENGTH};
 pub use decode::{
     ColourInterpretation, ColourMatrix, ColourRange, DecodeError, Frame, decode_frame,
     decode_frame_as, decode_run, frame_bytes, interpret_colour, write_colour_bars,

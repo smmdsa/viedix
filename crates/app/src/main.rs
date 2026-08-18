@@ -1021,6 +1021,26 @@ impl eframe::App for Editor {
                         cache.stats().runs,
                     ));
                     ui.separator();
+                    // 🔴 `TASK-0702`. The lead is the number that says whether
+                    // the playback holds, and it must stay above zero through a
+                    // whole play. Zero while playing means the picture is being
+                    // drawn from a frame that has not arrived, which the user
+                    // sees as a stall and cannot tell from a broken edit.
+                    let lead = self.preview.lead();
+                    let tint = if !self.transport.is_playing() {
+                        egui::Color32::from_gray(140)
+                    } else if lead == 0 {
+                        egui::Color32::from_rgb(235, 110, 100)
+                    } else if lead <= vedit_media::PREFETCH_BELOW {
+                        egui::Color32::from_rgb(240, 190, 90)
+                    } else {
+                        egui::Color32::from_rgb(120, 190, 130)
+                    };
+                    ui.colored_label(
+                        tint,
+                        format!("ahead {lead} frames ({} ms)", self.preview.lead_ms()),
+                    );
+                    ui.separator();
                     // 🔴 The number that says whether the scrub is usable.
                     let tint = if self.worst_frame_ms > 33.0 {
                         egui::Color32::from_rgb(235, 110, 100)
@@ -1092,8 +1112,12 @@ impl eframe::App for Editor {
             self.view.set_playhead(Ticks::ZERO);
         }
         self.run_the_transport(ctx);
-        self.preview
-            .refresh(ctx, &self.document, self.view.playhead());
+        self.preview.refresh(
+            ctx,
+            &self.document,
+            self.view.playhead(),
+            self.transport.is_playing(),
+        );
 
         // The worker runs on its own thread, so nothing wakes the window on its
         // own. Ask for a redraw while a job is out, and the bar moves.

@@ -25,7 +25,8 @@ use std::path::PathBuf;
 use eframe::egui;
 use vedit_core::{Clip, Document, Rational, Ticks, TrackKind};
 use vedit_media::{
-    ColourInterpretation, ColourMatrix, DEFAULT_BYTE_CAP, FrameCache, MediaInfo, decode_frame_as,
+    ColourInterpretation, ColourMatrix, DEFAULT_BYTE_CAP, FrameCache, MediaInfo, RUN_LENGTH,
+    decode_frame_as,
 };
 
 /// Which clip the playhead sits on, and where inside its source that lands.
@@ -44,6 +45,30 @@ pub fn clip_under(document: &Document, at: Ticks) -> Option<(&Clip, Ticks)> {
         // The mapping lives in `core`, next to the command that splits a clip.
         // Two copies of it would disagree on the day one of them changed.
         .and_then(|clip| clip.source_position(at).map(|inside| (clip, inside)))
+}
+
+/// The clip the playhead reaches next, and the first tick of its source.
+///
+/// 🔴 **A cut is where playback stalls, and it stalls for a reason no cache can
+/// fix after the fact.** The next clip reads a DIFFERENT file, so its cache is
+/// cold and its worker has not started a process. The first frame after the cut
+/// costs the full 105 ms unless somebody asked for it early.
+///
+/// It reads the same video tracks as [`clip_under`], in the same order, so the
+/// clip it names is the clip the preview will show.
+#[must_use]
+pub fn next_clip_after(document: &Document, at: Ticks) -> Option<(&Clip, Ticks)> {
+    document
+        .tracks()
+        .iter()
+        .filter(|track| track.kind() == TrackKind::Video)
+        .flat_map(|track| track.clips())
+        .filter(|clip| clip.start() > at && clip.path().is_some())
+        .min_by_key(|clip| clip.start().0)
+        .and_then(|clip| {
+            clip.source_position(clip.start())
+                .map(|inside| (clip, inside))
+        })
 }
 
 /// One picture on screen, and the caches behind it.
@@ -71,6 +96,14 @@ pub struct Preview {
     forced: Option<ColourMatrix>,
     /// How the colour of the picture on screen was read.
     colour: Option<ColourInterpretation>,
+    /// The rate every cache decodes to. It turns a run into a stretch of time.
+    grid: Rational,
+    /// How many frames sat ready ahead of the playhead at the last refresh.
+    ///
+    /// The status bar shows it. `TASK-0702` is a change nobody can see without
+    /// this number, because a cache that works and a cache that is lucky look
+    /// the same on screen.
+    lead: u32,
 }
 
 impl Preview {
@@ -118,7 +151,25 @@ impl Preview {
             bars_arriving,
             forced: None,
             colour: None,
+            grid,
+            lead: 0,
         }
+    }
+
+    /// How many frames sat ready ahead of the playhead at the last refresh.
+    #[must_use]
+    pub const fn lead(&self) -> u32 {
+        self.lead
+    }
+
+    /// How long that lead lasts at the project rate, in whole milliseconds.
+    ///
+    /// 🔴 **Milliseconds, not `m:ss`.** A lead of seven frames is 233 ms, and the
+    /// clock format the rest of the bar uses printed it as `0:00`. The number
+    /// that says whether playback holds must not round to zero.
+    #[must_use]
+    pub fn lead_ms(&self) -> i64 {
+        Ticks::from_frame(i64::from(self.lead), self.grid).0 * 1000 / vedit_core::TICKS_PER_SECOND
     }
 
     /// The file the picture on screen comes from.
@@ -179,7 +230,7 @@ impl Preview {
     ///
     /// 🔴 **Nothing here waits.** It reads a cache, and the cache answers from
     /// memory or answers nothing.
-    pub fn refresh(&mut self, ctx: &egui::Context, document: &Document, at: Ticks) {
+    pub fn refresh(&mut self, ctx: &egui::Context, document: &Document, at: Ticks, playing: bool) {
         if self.bars_texture.is_none() {
             self.load_bars(ctx);
         }
@@ -190,16 +241,37 @@ impl Preview {
 
         let Some((clip, source_at)) = clip_under(document, at) else {
             // A gap in the timeline. Keep the last picture and say nothing new.
+            self.lead = 0;
             return;
         };
+        let clip_end = clip.end();
         let Some(path) = clip.path().map(std::path::Path::to_path_buf) else {
             return;
         };
         self.current = Some(path.clone());
 
+        // 🔴 The next clip is warmed BEFORE the current cache is borrowed. It
+        // reads a different file, so it is a different cache and a different
+        // worker: the two never contend, and the order only exists because
+        // `next_clip_to_warm` borrows the document while `caches` is borrowed
+        // mutably. The borrow checker is naming a real sequence here.
+        if playing
+            && let Some((next_path, next_at)) = self.next_clip_to_warm(document, at, clip_end)
+            && let Some(next) = self.caches.get_mut(&next_path)
+        {
+            next.warm(next_at);
+        }
+
         let Some(cache) = self.caches.get_mut(&path) else {
             return;
         };
+        // 🔑 Prefetch only while the transport plays. A scrub JUMPS, so the run
+        // after the last position is the one least likely to be wanted next, and
+        // fetching it would spend the byte cap on a guess.
+        if playing {
+            cache.play_from(source_at);
+        }
+        self.lead = cache.ready_ahead(source_at);
         let index = cache.index_of(source_at);
         if self.shown.as_ref() == Some(&(path.clone(), index)) {
             return;
@@ -216,6 +288,35 @@ impl Preview {
             // The frame is on its way. Keep the last good picture, and come back.
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+    }
+
+    /// The next clip to warm, when the playhead is close enough to its cut.
+    ///
+    /// 🔑 **Close enough is measured in DECODE time, not in taste.** One run is
+    /// [`RUN_LENGTH`] frames and it costs about 105 ms. The warm-up starts one
+    /// run of playing time before the cut, so the process has started and the
+    /// first frames have arrived by the time the playhead gets there.
+    ///
+    /// Returns `None` when the cut is still far, when nothing follows, or when
+    /// the next clip reads the same file as this one. The same file means the
+    /// same cache and the same worker, and warming it would cancel the run the
+    /// playhead is living on.
+    fn next_clip_to_warm(
+        &self,
+        document: &Document,
+        at: Ticks,
+        clip_end: Ticks,
+    ) -> Option<(PathBuf, Ticks)> {
+        let lead = Ticks::from_frame(i64::from(RUN_LENGTH), self.grid);
+        if (clip_end - at).0 > lead.0 {
+            return None;
+        }
+        let (next, next_at) = next_clip_after(document, at)?;
+        let next_path = next.path()?.to_path_buf();
+        if self.current.as_ref() == Some(&next_path) {
+            return None;
+        }
+        Some((next_path, next_at))
     }
 
     /// Take the bars if their thread finished. This never waits.

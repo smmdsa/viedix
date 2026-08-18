@@ -20,7 +20,7 @@
 //!    seconds asks for hundreds of positions and wants only the last one. A queue
 //!    that honours them all arrives late for every single one.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::JoinHandle;
 
@@ -34,6 +34,17 @@ use crate::probe::MediaInfo;
 /// The process costs about 45 ms and each further frame costs about 5. Twelve
 /// frames spread the fixed cost well and still fit in the byte cap.
 pub const RUN_LENGTH: u32 = 12;
+
+/// How thin the run ahead may get before the cache asks for the next one.
+///
+/// 🔴 **This is a race against the playhead, and the numbers decide it.** One run
+/// costs about 45 ms for the process plus 5 ms a frame, so 12 frames take about
+/// 105 ms. Six frames of lead is 200 ms at 30 fps and 100 ms at 60. The decode
+/// finishes inside that at 30, and it arrives just in time at 60.
+///
+/// Ask later and the picture stalls. Ask sooner and the cache spends its memory
+/// on frames the user may never reach, because a play can stop at any moment.
+pub const PREFETCH_BELOW: u32 = RUN_LENGTH / 2;
 
 /// How much memory the frames may take.
 ///
@@ -63,7 +74,12 @@ pub struct CacheStats {
 /// Frames in memory, and a worker thread that fills them in.
 pub struct FrameCache {
     frames: BTreeMap<i64, Frame>,
-    order: VecDeque<i64>,
+    /// The frame number last asked for.
+    ///
+    /// 🔴 **Eviction reads this, and that is the whole of `TASK-0702`.** A cache
+    /// that threw out the OLDEST frame threw out the one just decoded ahead of
+    /// the playhead, because it arrived last and it is needed next.
+    playhead: i64,
     bytes: usize,
     byte_cap: usize,
     fps: Rational,
@@ -102,7 +118,7 @@ impl FrameCache {
 
         Self {
             frames: BTreeMap::new(),
-            order: VecDeque::new(),
+            playhead: 0,
             bytes: 0,
             byte_cap,
             fps,
@@ -169,6 +185,9 @@ impl FrameCache {
     /// good picture.
     pub fn frame_at(&mut self, at: Ticks) -> Option<&Frame> {
         let index = self.index_of(at);
+        // Eviction reads this. A scrub that jumps keeps the frames around where
+        // the hand stopped, not the ones that happened to arrive last.
+        self.playhead = index;
         if self.frames.contains_key(&index) {
             self.stats.hits += 1;
             return self.frames.get(&index);
@@ -176,6 +195,56 @@ impl FrameCache {
         self.stats.misses += 1;
         self.request(index);
         None
+    }
+
+    /// How many frames sit ready from a position forward, with no gap.
+    ///
+    /// 🔑 **A gap counts as the end.** Twenty frames with a hole at the third one
+    /// buy the playhead three frames of time, not twenty. The number this returns
+    /// is what the status bar shows, so the user reads the real lead.
+    #[must_use]
+    pub fn ready_ahead(&self, at: Ticks) -> u32 {
+        let start = self.index_of(at);
+        // The count cannot pass what memory holds, so the walk always ends.
+        let limit = u32::try_from(self.frames.len()).unwrap_or(u32::MAX);
+        let mut count = 0;
+        while count < limit && self.frames.contains_key(&(start + i64::from(count))) {
+            count += 1;
+        }
+        count
+    }
+
+    /// Walk forward from a position, and keep the run ahead full.
+    ///
+    /// 🔴 **Call this BEFORE [`FrameCache::frame_at`], and only while the
+    /// transport plays.** A scrub must not prefetch: it jumps, so the frames
+    /// after the last position are the ones least likely to be wanted next.
+    ///
+    /// It asks for the run that starts where the ready run ENDS, never the one
+    /// under the playhead. Asking under the playhead re-decodes what is already
+    /// in memory, which is how a cache built for a scrub starves a playback.
+    pub fn play_from(&mut self, at: Ticks) {
+        let index = self.index_of(at);
+        self.playhead = index;
+        let ahead = self.ready_ahead(at);
+        if ahead <= PREFETCH_BELOW {
+            self.request(index + i64::from(ahead));
+        }
+    }
+
+    /// Ask for a run at a position, without counting a miss.
+    ///
+    /// 🔑 **This is how the NEXT clip is ready before the playhead reaches the
+    /// cut.** Nobody asked to see that frame yet, so counting a miss would make
+    /// the hit rate in the status bar lie about the picture on screen.
+    ///
+    /// It does nothing when the frame is already here or a decode is out.
+    pub fn warm(&mut self, at: Ticks) {
+        let index = self.index_of(at);
+        if self.frames.contains_key(&index) || self.in_flight.is_some() {
+            return;
+        }
+        self.request(index);
     }
 
     /// Ask the worker for a run that starts at a frame number.
@@ -206,20 +275,45 @@ impl FrameCache {
         }
         self.bytes += frame.rgba.len();
         self.frames.insert(index, frame);
-        self.order.push_back(index);
     }
 
-    /// Throw out the oldest frames until the memory fits.
+    /// Throw out the least useful frames until the memory fits.
     fn evict_to_cap(&mut self) {
         while self.bytes > self.byte_cap {
-            let Some(oldest) = self.order.pop_front() else {
+            let Some(victim) = self.victim() else {
                 break;
             };
-            if let Some(frame) = self.frames.remove(&oldest) {
+            if let Some(frame) = self.frames.remove(&victim) {
                 self.bytes -= frame.rgba.len();
                 self.stats.evicted += 1;
+            } else {
+                break;
             }
         }
+    }
+
+    /// The frame worth least, given where the playhead sits.
+    ///
+    /// 🔴 **Oldest first is wrong while the transport plays, and it fails in the
+    /// worst way: it throws out exactly the frame that was just fetched to be
+    /// shown next.** A run that arrives ahead of the playhead is the NEWEST thing
+    /// in memory and the SOONEST thing needed, and those two facts point opposite
+    /// ways under an insertion order.
+    ///
+    /// So the rule reads position, not arrival:
+    ///
+    /// 1. A frame behind the playhead goes first, furthest behind first. The
+    ///    playhead does not go back on its own.
+    /// 2. When everything sits at or ahead of the playhead, the furthest ahead
+    ///    goes. It is the one the playhead reaches last.
+    ///
+    /// Returns `None` when memory is empty.
+    fn victim(&self) -> Option<i64> {
+        let first = *self.frames.keys().next()?;
+        if first < self.playhead {
+            return Some(first);
+        }
+        self.frames.keys().next_back().copied()
     }
 
     /// How much memory the frames take.
@@ -232,6 +326,24 @@ impl FrameCache {
     #[must_use]
     pub const fn byte_cap(&self) -> usize {
         self.byte_cap
+    }
+
+    /// The lowest and highest frame number in memory, or `None` when it is empty.
+    ///
+    /// The status bar and the tests read it. It is the only way to see WHICH
+    /// frames survived an eviction, and `TASK-0702` changed exactly that.
+    #[must_use]
+    pub fn held_range(&self) -> Option<(i64, i64)> {
+        Some((
+            *self.frames.keys().next()?,
+            *self.frames.keys().next_back()?,
+        ))
+    }
+
+    /// The frame number eviction measures against.
+    #[must_use]
+    pub const fn playhead(&self) -> i64 {
+        self.playhead
     }
 
     /// How many frames are in memory.
@@ -283,7 +395,6 @@ impl FrameCache {
         }
         self.colour = colour;
         self.frames.clear();
-        self.order.clear();
         self.bytes = 0;
         self.in_flight = None;
     }

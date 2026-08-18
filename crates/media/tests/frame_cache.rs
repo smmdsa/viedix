@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use vedit_core::Ticks;
 use vedit_media::{
-    ColourInterpretation, ColourMatrix, ColourRange, FrameCache, RUN_LENGTH, frame_bytes, probe,
+    ColourInterpretation, ColourMatrix, ColourRange, FrameCache, PREFETCH_BELOW, RUN_LENGTH,
+    frame_bytes, probe,
 };
 
 fn fixture() -> PathBuf {
@@ -194,5 +195,152 @@ fn a_burst_of_asks_does_not_queue_a_burst_of_decodes() {
         "the worker ran {} decodes for 120 asks. Stale requests are being queued \
          instead of dropped",
         cache.stats().runs
+    );
+}
+
+// ---- TASK-0702. The cache runs ahead of the playhead. ----
+
+/// 🔑 A gap counts as the end of the lead.
+///
+/// Twenty frames with a hole at the third one buy the playhead three frames of
+/// time, not twenty. A count that walked past the hole would print a lead the
+/// picture does not have.
+#[test]
+fn the_lead_stops_counting_at_the_first_gap() {
+    let mut cache = a_cache(64 * 1024 * 1024);
+    let start = Ticks::ZERO;
+    cache.play_from(start);
+    wait_for_frames(&mut cache, Duration::from_secs(20));
+
+    let contiguous = cache.ready_ahead(start);
+    assert!(
+        contiguous > 1,
+        "the first run left a lead of {contiguous} frame(s)"
+    );
+    let (first, last) = cache.held_range().expect("the run must have landed");
+    assert_eq!(
+        i64::from(contiguous),
+        last - first + 1,
+        "a run must arrive with no hole in it"
+    );
+
+    // A position past the end of what we hold has no lead at all.
+    assert_eq!(cache.ready_ahead(cache.tick_of(last + 1)), 0);
+}
+
+/// 🔴 The eviction rule of `TASK-0702`, and the reason it had to change.
+///
+/// Oldest first threw out the frame that had JUST been fetched to be shown next:
+/// a run that lands ahead of the playhead is the newest thing in memory and the
+/// soonest thing needed. Under an insertion order those two facts point opposite
+/// ways, and the cache fed itself the wrong answer at full speed.
+#[test]
+fn eviction_throws_out_what_is_behind_and_keeps_what_is_ahead() {
+    // Room for six frames and no more, so every run forces an eviction.
+    let cap = frame_bytes(320, 180) * 6;
+    let mut cache = a_cache(cap);
+    assert_eq!(cache.capacity_in_frames(), 6);
+
+    // Walk the playhead forward, the way the transport does.
+    for frame in 0..40_i64 {
+        let at = cache.tick_of(frame);
+        cache.play_from(at);
+        if cache.ready_ahead(at) == 0 {
+            wait_for_frames(&mut cache, Duration::from_secs(20));
+        }
+        cache.poll();
+
+        assert!(
+            cache.bytes() <= cap,
+            "the cache holds {} bytes against a cap of {cap}",
+            cache.bytes()
+        );
+        // 🔴 THE assertion, and it goes red under the old rule. A run of
+        // RUN_LENGTH frames landing into a cap of six evicts six frames, and
+        // oldest-first evicts the six the playhead is standing on. The frame
+        // under the playhead was thrown out by the very run fetched to show it.
+        assert!(
+            cache.ready_ahead(at) > 0,
+            "frame {frame} is not in memory, and its run landed. A cap of {} \
+             frames threw out the frame the playhead sits on",
+            cache.capacity_in_frames()
+        );
+    }
+    assert!(
+        cache.stats().evicted > 0,
+        "a cap of six frames and a walk of forty must have thrown some out"
+    );
+}
+
+/// 🔴 The prefetch asks for the run AFTER the one in memory, never the one under
+/// the playhead.
+///
+/// Asking under the playhead re-decodes what is already here. That is how a cache
+/// built for a scrub starves a playback: it works hard and never gets ahead.
+#[test]
+fn playing_asks_for_the_run_after_the_one_already_here() {
+    let mut cache = a_cache(64 * 1024 * 1024);
+    cache.play_from(Ticks::ZERO);
+    wait_for_frames(&mut cache, Duration::from_secs(20));
+    let (_, first_last) = cache.held_range().expect("the first run must land");
+
+    // Stand where the lead is thin, and let the worker answer.
+    let thin = cache.tick_of(first_last - i64::from(PREFETCH_BELOW) + 1);
+    cache.play_from(thin);
+    wait_for_frames(&mut cache, Duration::from_secs(20));
+    cache.poll();
+
+    let (_, now_last) = cache.held_range().expect("memory must not be empty");
+    assert!(
+        now_last > first_last,
+        "the cache held up to frame {first_last} and still holds up to {now_last}. \
+         The prefetch asked for a run it already had"
+    );
+}
+
+/// A scrub must NOT prefetch. It jumps, so the run after the last position is the
+/// one least likely to be wanted next, and fetching it spends the cap on a guess.
+#[test]
+fn a_scrub_does_not_run_ahead() {
+    let mut cache = a_cache(64 * 1024 * 1024);
+    let at = Ticks::from_secs(2);
+    assert!(cache.frame_at(at).is_none());
+    wait_for_frames(&mut cache, Duration::from_secs(20));
+
+    let runs = cache.stats().runs;
+    // Read the frames the run already covers. None of these may start a decode.
+    for step in 0..i64::from(RUN_LENGTH) / 2 {
+        let _ = cache.frame_at(cache.tick_of(cache.index_of(at) + step));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    cache.poll();
+    assert_eq!(
+        cache.stats().runs,
+        runs,
+        "a scrub inside the run it already holds started another decode"
+    );
+}
+
+/// Warming a cold cache costs one run and counts no miss.
+///
+/// The hit rate in the status bar describes the picture on screen. A warm-up is
+/// for a clip nobody is looking at yet, so counting it would make that number lie.
+#[test]
+fn a_warm_up_asks_for_frames_and_counts_no_miss() {
+    let mut cache = a_cache(64 * 1024 * 1024);
+    let before = cache.stats().misses;
+
+    cache.warm(Ticks::from_secs(3));
+    assert!(cache.is_busy(), "the warm-up must have asked the worker");
+    assert_eq!(
+        cache.stats().misses,
+        before,
+        "a warm-up counted a miss, so the hit rate no longer describes the screen"
+    );
+
+    wait_for_frames(&mut cache, Duration::from_secs(20));
+    assert!(
+        cache.ready_ahead(Ticks::from_secs(3)) > 0,
+        "the warm-up brought nothing back"
     );
 }
