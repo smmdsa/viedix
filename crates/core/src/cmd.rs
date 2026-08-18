@@ -30,7 +30,7 @@ use crate::edl::{
     Clip, ClipId, ClipSource, Document, Ease, FitMode, Keyframe, Prop, TextStyle, TrackId,
     TrackKind, Transform, Value,
 };
-use crate::time::Ticks;
+use crate::time::{Rational, Ticks};
 use std::path::PathBuf;
 
 /// A change to the project.
@@ -164,6 +164,22 @@ pub enum Cmd {
         /// The clip itself, with its id, its framing, and its keyframes.
         clip: Box<Clip>,
     },
+    /// Set the grid the project edits on.
+    ///
+    /// 🔴 **This is NOT the export rate.** The export writes at a rate the user
+    /// picks per file. This one decides where a cut lands when it snaps, and
+    /// which positions a clip can hold at all. A build that kept the two equal
+    /// could not edit at 30 and publish at 60, which the user asked for on
+    /// 2026-08-17.
+    ///
+    /// 🔑 **It accepts any positive rate, including a slower one.** The rule
+    /// that a grid never goes down lives in [`Document::raise_timebase_to`],
+    /// where an import reads it. It cannot live here: undo restores whatever the
+    /// project carried before, and that is often the slower rate.
+    SetTimebase {
+        /// The new grid.
+        timebase: Rational,
+    },
     /// Run several commands as one step of undo.
     Batch(Vec<Cmd>),
 }
@@ -209,6 +225,17 @@ pub enum EditError {
     /// The command needs a file clip and got a text clip.
     #[error("clip {0:?} draws text, and this command needs a clip that reads a file")]
     NotAMediaClip(ClipId),
+    /// The timebase is not a frame rate.
+    #[error(
+        "the timebase {timebase} is not a frame rate, because a rate must be \
+         positive on both sides. The project kept {kept}. Send a rate such as 30/1"
+    )]
+    BadTimebase {
+        /// What the command asked for.
+        timebase: Rational,
+        /// What the project still carries.
+        kept: Rational,
+    },
 }
 
 impl Document {
@@ -441,6 +468,20 @@ impl Document {
                 Ok(Undo(Cmd::RemoveTrack { track: id }))
             }
 
+            Cmd::SetTimebase { timebase } => {
+                // A rate of zero would divide by zero at every conversion, and a
+                // negative one would run the timeline backwards.
+                if !timebase.is_a_rate() {
+                    return Err(EditError::BadTimebase {
+                        timebase,
+                        kept: self.timebase(),
+                    });
+                }
+                let before = self.timebase();
+                self.set_timebase(timebase);
+                Ok(Undo(Cmd::SetTimebase { timebase: before }))
+            }
+
             Cmd::Batch(commands) => {
                 let mut inverses = Vec::with_capacity(commands.len());
                 for command in commands {
@@ -460,6 +501,39 @@ impl Document {
                 Ok(Undo(Cmd::Batch(inverses)))
             }
         }
+    }
+
+    /// The command that raises the grid to fit a source, or `None`.
+    ///
+    /// 🔑 **It returns a command and changes nothing.** A caller that just
+    /// probed a file is not a second way into the document. It reads, it gets a
+    /// command, and it sends that command through [`Document::apply`] like
+    /// everybody else.
+    ///
+    /// The rule is decision `D2`: the grid follows the FASTEST source, rounded
+    /// to a standard rate. **It never goes down**, because removing one fast
+    /// clip must not move every other clip on the timeline.
+    ///
+    /// Pass the rate a probe MEASURED, never the one a container declares.
+    /// `vedit_media::MediaInfo::measured_frame_rate` is that number.
+    ///
+    /// It answers `None` three ways, and none of them is an error:
+    ///
+    /// - the measured rate is not plausible, so a container is lying;
+    /// - it rounds to the rate the project already carries;
+    /// - it is slower than the grid.
+    #[must_use]
+    pub fn raise_timebase_to(&self, measured: Rational) -> Option<Cmd> {
+        // 🔴 The guard runs BEFORE the rounding, not after. A declared 90000
+        // rounds to 60, and a project that jumped to 60 because a phone lied
+        // would look like a decision somebody made.
+        if !measured.is_plausible_rate() {
+            return None;
+        }
+        let wanted = measured.nearest_standard();
+        wanted
+            .faster_than(self.timebase())
+            .then_some(Cmd::SetTimebase { timebase: wanted })
     }
 
     /// Cut a clip in two. The left half keeps the id.
@@ -675,7 +749,7 @@ mod tests {
             .copied()
             .unwrap_or_else(|| doc_last_track(doc));
 
-        match rng.below(9) {
+        match rng.below(10) {
             0 => Cmd::AddClip {
                 track,
                 source: PathBuf::from("footage/extra.mp4"),
@@ -738,6 +812,16 @@ mod tests {
                 Some(clip) => Cmd::RemoveClip { clip },
                 None => Cmd::Batch(Vec::new()),
             },
+            8 => Cmd::SetTimebase {
+                // 🔴 A rate the generator can also get WRONG. Zero must be
+                // refused, and the refusal must leave the grid alone.
+                timebase: [
+                    Rational::FPS_24,
+                    Rational::FPS_60,
+                    Rational::of(0, 1),
+                    Rational::FPS_25,
+                ][rng.below(4)],
+            },
             _ => Cmd::AddTrack {
                 name: "A1".to_owned(),
                 kind: TrackKind::Audio,
@@ -771,6 +855,7 @@ mod tests {
                 // A command that fails must leave the document alone, so a
                 // rejected command simply does not join the history.
                 let before = doc.tracks().to_vec();
+                let grid_before = doc.timebase();
                 match doc.apply(cmd) {
                     Ok(undo) => {
                         applied += 1;
@@ -782,6 +867,11 @@ mod tests {
                             doc.tracks(),
                             before.as_slice(),
                             "seed {seed}: a failed command changed the document"
+                        );
+                        assert_eq!(
+                            doc.timebase(),
+                            grid_before,
+                            "seed {seed}: a failed command changed the grid"
                         );
                     }
                 }
@@ -1166,5 +1256,127 @@ mod tests {
         let json = serde_json::to_string(&cmd).expect("a command must serialize");
         let back: Cmd = serde_json::from_str(&json).expect("a command must deserialize");
         assert_eq!(back, cmd, "the autosave log depends on this round trip");
+    }
+
+    // ---- TASK-0402. The grid follows the fastest source. ----
+
+    /// Apply the command a source asks for, and report the grid.
+    ///
+    /// It runs through the bus, so a test cannot pass by writing a field.
+    fn import(doc: &mut Document, measured: Rational) -> Rational {
+        if let Some(cmd) = doc.raise_timebase_to(measured) {
+            doc.apply(cmd).expect("the grid command must run");
+        }
+        doc.timebase()
+    }
+
+    /// 🔑 The first `Done when` of TASK-0402.
+    #[test]
+    fn a_sixty_fps_source_raises_a_thirty_fps_project() {
+        let mut doc = Document::new(Rational::FPS_30);
+        assert_eq!(import(&mut doc, Rational::FPS_60), Rational::FPS_60);
+    }
+
+    /// 🔴 The rule that stops a timeline from moving under the user. Removing a
+    /// fast clip must not drag every other clip onto a coarser grid.
+    #[test]
+    fn a_slower_source_never_lowers_the_grid() {
+        let mut doc = Document::new(Rational::FPS_30);
+        import(&mut doc, Rational::FPS_60);
+        assert_eq!(import(&mut doc, Rational::FPS_30), Rational::FPS_60);
+        assert_eq!(import(&mut doc, Rational::FPS_24), Rational::FPS_60);
+        assert!(
+            doc.raise_timebase_to(Rational::FPS_24).is_none(),
+            "a slower source must ask for no command at all"
+        );
+    }
+
+    /// 🔴 The phone capture. It declares 90000 fps and the probe MEASURES 30.
+    ///
+    /// Two numbers, two guards. The measured rate leaves the grid at 30, and the
+    /// declared one is refused outright instead of rounding up to 60.
+    #[test]
+    fn the_phone_capture_leaves_the_grid_at_thirty() {
+        let mut doc = Document::new(Rational::FPS_30);
+        // What `MediaInfo::measured_frame_rate` hands back for that file.
+        assert_eq!(import(&mut doc, Rational::FPS_30), Rational::FPS_30);
+        // What the container declares. It must not reach the grid at all.
+        let declared = Rational::of(90_000, 1);
+        assert!(
+            doc.raise_timebase_to(declared).is_none(),
+            "a declared 90000 fps must be refused, not rounded to 60"
+        );
+        assert_eq!(import(&mut doc, declared), Rational::FPS_30);
+    }
+
+    /// 🔑 The fourth `Done when`. Undo restores the rate that was there.
+    #[test]
+    fn the_undo_of_the_grid_restores_the_rate_before_it() {
+        let mut doc = Document::new(Rational::FPS_25);
+        let undo = doc
+            .apply(Cmd::SetTimebase {
+                timebase: Rational::FPS_60,
+            })
+            .expect("the grid command must run");
+        assert_eq!(doc.timebase(), Rational::FPS_60);
+        doc.apply(undo.0).expect("the undo must run");
+        assert_eq!(doc.timebase(), Rational::FPS_25, "undo lost the old grid");
+    }
+
+    /// A rate of zero would divide by zero at every conversion.
+    #[test]
+    fn a_rate_of_zero_is_refused_and_the_grid_stays() {
+        let mut doc = Document::new(Rational::FPS_30);
+        let error = doc
+            .apply(Cmd::SetTimebase {
+                timebase: Rational::of(0, 1),
+            })
+            .expect_err("a rate of zero must be refused");
+        assert!(matches!(error, EditError::BadTimebase { .. }));
+        assert_eq!(
+            doc.timebase(),
+            Rational::FPS_30,
+            "a refusal changed the grid"
+        );
+    }
+
+    /// 🔴 The grid takes a standard rate, never a broadcast fraction.
+    ///
+    /// A 29.97 source edits on a 30 grid. The export still writes 30000/1001
+    /// when the user picks it: the two rates are different numbers.
+    #[test]
+    fn a_broadcast_rate_rounds_onto_the_standard_grid() {
+        assert_eq!(Rational::FPS_29_97.nearest_standard(), Rational::FPS_30);
+        assert_eq!(Rational::FPS_23_976.nearest_standard(), Rational::FPS_24);
+        assert_eq!(Rational::FPS_59_94.nearest_standard(), Rational::FPS_60);
+        for rate in Rational::STANDARD_RATES {
+            assert_eq!(rate.nearest_standard(), rate, "{rate} moved off itself");
+        }
+    }
+
+    /// Every rate the grid can take divides 90000 with no remainder.
+    ///
+    /// That is the whole reason the list has five entries and not fifty. A cut
+    /// lands on a tick, and it stays on that tick when the grid changes.
+    #[test]
+    fn every_standard_rate_lands_on_a_whole_tick() {
+        for rate in Rational::STANDARD_RATES {
+            assert_eq!(
+                crate::time::TICKS_PER_SECOND * rate.den % rate.num,
+                0,
+                "{rate} does not divide 90000"
+            );
+        }
+    }
+
+    /// The bus is still the only way in: the command a source asks for is a
+    /// command, and a document that answers `None` needs no command at all.
+    #[test]
+    fn a_source_at_the_grid_asks_for_nothing() {
+        let doc = Document::new(Rational::FPS_30);
+        assert!(doc.raise_timebase_to(Rational::FPS_30).is_none());
+        assert!(doc.raise_timebase_to(Rational::FPS_29_97).is_none());
+        assert!(doc.raise_timebase_to(Rational::of(0, 1)).is_none());
+        assert!(doc.raise_timebase_to(Rational::of(-30, 1)).is_none());
     }
 }

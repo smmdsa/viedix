@@ -873,6 +873,17 @@ fn demo_project(sources: &[vedit_media::MediaInfo], repeat: usize) -> (Document,
     let mut at = Ticks::ZERO;
     for _ in 0..repeat.max(1) {
         for info in sources.iter().take(6) {
+            // 🔴 `TASK-0402`: the grid follows the FASTEST source, and it comes
+            // from `measured_frame_rate`, never from `declared_frame_rate`. A
+            // phone capture declares 90000 fps, and the document refuses that
+            // number instead of jumping the project to 60.
+            //
+            // It runs before the clip lands, so the clip sits on the grid it
+            // will be edited on. `raise_timebase_to` answers `None` once the
+            // grid already fits, so the repeat loop costs nothing.
+            if let Some(raise) = doc.raise_timebase_to(info.measured_frame_rate()) {
+                report(doc.apply(raise));
+            }
             report(doc.apply(Cmd::AddClip {
                 track: video,
                 source: info.path.clone(),
@@ -892,10 +903,14 @@ fn demo_project(sources: &[vedit_media::MediaInfo], repeat: usize) -> (Document,
         style: vedit_core::TextStyle::default(),
     }));
 
+    // The grid goes in the status line. `TASK-0402` changes a number the user
+    // cannot see anywhere else, and a change nobody can see is a change nobody
+    // can check.
     let status = format!(
-        "{} clip(s) from media/ · {}",
+        "{} clip(s) from media/ · {} · grid {}",
         doc.clip_count(),
-        label_of(doc.duration())
+        label_of(doc.duration()),
+        doc.timebase()
     );
     (doc, status)
 }

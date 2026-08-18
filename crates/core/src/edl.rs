@@ -503,7 +503,8 @@ impl Track {
 /// bus**, which `TASK-0105` adds.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub struct Document {
-    /// The frame rate the export runs at. It is not a canvas size.
+    /// The grid the project edits on. It is not a canvas size, and it is not
+    /// the export rate either. See [`Document::timebase`].
     timebase: Rational,
     tracks: Vec<Track>,
     next_track: u64,
@@ -528,10 +529,31 @@ impl Document {
         }
     }
 
-    /// The frame rate the export runs at.
+    /// The grid the project edits on.
+    ///
+    /// 🔴 **It is not the export rate.** The two are different numbers on
+    /// purpose: the user edits on one grid and picks a rate per file, so a
+    /// project cut at 30 can publish at 60.
+    ///
+    /// | rate | what it decides | who sets it |
+    /// |---|---|---|
+    /// | this one | where a cut lands when it snaps | the fastest source |
+    /// | export rate | what the file carries | the user, per export |
+    ///
+    /// It follows the fastest source through [`Document::raise_timebase_to`].
     #[must_use]
     pub const fn timebase(&self) -> Rational {
         self.timebase
+    }
+
+    /// Set the grid the project edits on.
+    ///
+    /// 🔴 **`Cmd::SetTimebase` is the only caller, and that is the rule of this
+    /// crate.** It is `pub(crate)` so no UI and no MCP client can reach it. The
+    /// bus owns every mutation; `tests/api_surface.rs` fails the build when a
+    /// public one appears.
+    pub(crate) fn set_timebase(&mut self, timebase: Rational) {
+        self.timebase = timebase;
     }
 
     /// Every track, top to bottom.

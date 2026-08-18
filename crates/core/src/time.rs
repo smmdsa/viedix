@@ -67,6 +67,31 @@ impl Rational {
     /// 59.94 frames per second.
     pub const FPS_59_94: Self = Self::of(60_000, 1001);
 
+    /// The rates a project timebase can take.
+    ///
+    /// 🔑 **Every one of these divides 90000 with no remainder.** A frame at 60
+    /// is 1500 ticks and at 24 it is 3750, so a cut lands on a tick and stays
+    /// on it when the grid changes.
+    ///
+    /// 🔴 **This is the one list.** The export offers the same five rates, and
+    /// `vedit-render` reads them from here. Two lists drift apart on the day one
+    /// of them gains a rate.
+    pub const STANDARD_RATES: [Self; 5] = [
+        Self::FPS_24,
+        Self::FPS_25,
+        Self::FPS_30,
+        Self::FPS_50,
+        Self::FPS_60,
+    ];
+
+    /// The fastest rate a real camera writes.
+    ///
+    /// 🔴 **A container above this lies, it is not fast.** Measured on
+    /// 2026-08-17 against `media/video-4.mp4`, a phone capture: it declares
+    /// 90000 frames a second. `vedit-media` refuses the same number from the
+    /// other side, by a frame step under 90 ticks. One threshold, said twice.
+    pub const MAX_PLAUSIBLE_FPS: i64 = 1000;
+
     /// Build a ratio at compile time.
     ///
     /// # Panics
@@ -96,6 +121,58 @@ impl Rational {
     #[must_use]
     pub fn inverse(self) -> Option<Self> {
         Self::new(self.den, self.num)
+    }
+
+    /// Whether this ratio can be a frame rate.
+    ///
+    /// A rate of zero is not a slow rate: it is no rate.
+    #[must_use]
+    pub const fn is_a_rate(self) -> bool {
+        self.num > 0 && self.den > 0
+    }
+
+    /// Whether a camera can write this rate.
+    ///
+    /// It refuses zero, a negative, and anything above
+    /// [`Rational::MAX_PLAUSIBLE_FPS`].
+    #[must_use]
+    pub const fn is_plausible_rate(self) -> bool {
+        self.is_a_rate() && self.num <= Self::MAX_PLAUSIBLE_FPS.saturating_mul(self.den)
+    }
+
+    /// Whether this rate runs faster than another.
+    ///
+    /// It cross multiplies in `i128` and builds no float. Two rates that carry
+    /// one value in different terms compare equal, so `60/2` is not faster than
+    /// `30/1`.
+    #[must_use]
+    pub fn faster_than(self, other: Self) -> bool {
+        if !self.is_a_rate() || !other.is_a_rate() {
+            return false;
+        }
+        i128::from(self.num) * i128::from(other.den) > i128::from(other.num) * i128::from(self.den)
+    }
+
+    /// The standard rate closest to this one.
+    ///
+    /// 🔴 **This is what keeps 90000 out of a project.** Every candidate carries
+    /// a denominator of one, so the distance is `|num - candidate * den|` over a
+    /// denominator both sides share. The comparison drops that denominator and
+    /// runs in `i128`, so no float takes part.
+    ///
+    /// A rate exactly between two candidates takes the slower one, because the
+    /// list is read in order. A ratio that is not a rate answers 30.
+    #[must_use]
+    pub fn nearest_standard(self) -> Self {
+        if !self.is_a_rate() {
+            return Self::FPS_30;
+        }
+        Self::STANDARD_RATES
+            .into_iter()
+            .min_by_key(|candidate| {
+                (i128::from(self.num) - i128::from(candidate.num) * i128::from(self.den)).abs()
+            })
+            .unwrap_or(Self::FPS_30)
     }
 }
 

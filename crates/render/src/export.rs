@@ -267,6 +267,10 @@ pub enum ExportError {
 
 /// The rates the export offers by name.
 ///
+/// 🔴 **This is `Rational::STANDARD_RATES`, not a copy of it.** The project grid
+/// takes the same five rates, and two lists would drift apart on the day one of
+/// them gained a rate. `TASK-0402` moved the list into `vedit-core`.
+///
 /// 🔑 **Every one of these divides 90000 with no remainder.** A frame at 60 fps is
 /// 1500 ticks exactly, and at 24 it is 3750. The timeline carries them without a
 /// rounding, which is why the export can change rate and the cuts do not move.
@@ -274,13 +278,7 @@ pub enum ExportError {
 /// The 1001 family — 23.976, 29.97, 59.94 — is not here and is still accepted.
 /// [`parse_rate`] reads `30000/1001`, and those round to under half a tick, which
 /// `crates/core/src/time.rs` measures over 100000 frames.
-pub const EXPORT_RATES: [Rational; 5] = [
-    Rational::FPS_24,
-    Rational::FPS_25,
-    Rational::FPS_30,
-    Rational::FPS_50,
-    Rational::FPS_60,
-];
+pub const EXPORT_RATES: [Rational; 5] = Rational::STANDARD_RATES;
 
 /// Read a rate from text: `60`, `59.94`, or `30000/1001`.
 ///
