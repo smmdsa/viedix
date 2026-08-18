@@ -101,7 +101,11 @@ comprometido vive en `sprints/`.
 - **Sprint 003 (previsto):** texto con `cosmic-text` + `glyphon`, transiciones
   básicas, y el servidor MCP embebido. **El MCP va último a propósito:** expone una
   herramienta por variante de `Cmd`, y el sprint 002 agrega una y cambia otras.
-- **Después:** NVENC in-process, proxies para preview, seek optimizado.
+- **Después:** NVENC in-process, seek optimizado.
+- ✅ **Los proxies salieron de acá el 2026-08-18** y son `sprint-003`, `EP-08`. Los
+  pidió el user tras ver el clip de teléfono entrecortarse. Medición que los
+  justifica: un run de 12 frames cuesta 341 ms y cubre 400 ms de video, y escalar
+  al decodificar solo baja a 312 ms.
 - **Sin fecha:** relink de medios movidos, waveform en la timeline, una tecla que
   encaje todo el proyecto en la timeline (`TimelineView::fit` existe y nadie la
   llama después del primer frame). El auto-reframe entre 16:9 y 9:16 dejó de estar

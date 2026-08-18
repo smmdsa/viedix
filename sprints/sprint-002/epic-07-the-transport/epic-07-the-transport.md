@@ -156,6 +156,23 @@ epic, and recorded here because it was said in the same breath as the three abov
 a couple of frames in the PREVIEW and then the picture stops, while stepping frame
 by frame is clean. `TASK-0706` owns it.
 
+### 2026-08-18 · `TASK-0706` · the picture keeps moving
+
+> "esta mejor igualmente no son la prioridad los rec desde el telefono, ahora va un
+> poco mejor"
+
+**Artifact checked: the running window, playing the phone capture.**
+
+⚠️ **This verdict is "better", not "good", and the task promised exactly that.**
+Walking 300 frames of that file, the picture went from 16 shown to 291. It stutters
+and it no longer dies, which is the contract in `sprints/sprints.md`.
+
+**The user set the priority themselves and it is not this file.** Smooth playback of
+a 1080x1920 phone capture needs a proxy, measured at 341 ms per run against 400 ms
+of video, and a decode-time downscale buys 29 ms of that. It went to `sprint-003`,
+`EP-08`, on their call: *"podemos dejarlo como tarea para siguiente sprint la de
+generar proxies"*.
+
 ## Out of scope
 
 - **No sound during playback.** The user hears the exported file. In process audio
