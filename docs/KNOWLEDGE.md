@@ -945,6 +945,90 @@ llevan `#[ignore]` con el comando que los corre de verdad:
 a todos los demás del workspace**, que es peor. Se corren en Windows, que es donde
 `D4` dice que se ejecuta, y ahí pasan los cinco sobre una RTX 3070 Ti.
 
+### 🔴 El cache tiene que saber que un archivo SE TERMINA
+
+**Medido el 2026-08-18.** `FrameCache` no tenía noción de fin de archivo. Con el
+cabezal pasado la última imagen de una fuente: falla, pide, vuelve un run **vacío**,
+se limpia `in_flight`, y el redraw siguiente vuelve a pedir. `preview.rs` pedía un
+redraw 16 ms después de cada fallo, así que la ventana lo convertía en **unos 60
+procesos ffmpeg por segundo**.
+
+```text
+20 pedidos a una posición pasada el fin  ->  20 decodes
+con `ended_at`                            ->  1
+```
+
+🔴 **El cabezal cae ahí solo, en cada reproducción.** La reproducción para en
+`document.duration()`, que es el fin del CONTENEDOR. Con `media/video-4.mp4` el
+contenedor dura 10,033 s y la imagen 9,919 s: **3 frames negros**. Así que la app
+entraba en el loop al final de cada play y no salía más.
+
+El export nunca lo tuvo: `SourceReader` en `crates/render/src/export.rs` ya llevaba
+`ended_at` desde `TASK-0302`. **Dos implementaciones del mismo problema, y solo una
+había aprendido.**
+
+### 🔴 El preview muestra el frame MÁS CERCANO; el export, el exacto
+
+**Medido el 2026-08-18 contra `media/video-4.mp4`**, recorriendo 300 frames a 30 fps:
+
+| búsqueda | frames mostrados | peor racha en blanco |
+|---|---|---|
+| exacta (`frame_at`) | **16** | 31 |
+| más cercana (`frame_near`) | **291** | 9 |
+
+`sprints/sprints.md` ya lo decía: *"The preview drops frames and stays usable. The
+export must not."* Una búsqueda exacta no entrecorta, **mata**: el cabezal se le
+escapa a los frames en memoria, ese número no vuelve a estar, y nada reemplaza la
+última textura.
+
+🔑 **Se prefiere un frame ANTERIOR a la posición.** El video corre para adelante: una
+imagen del pasado llega tarde, una del futuro está mal y adelanta un corte.
+
+⛔ **Por qué ese archivo es lento, y por qué un proxy tiene que ser un archivo
+aparte.** Un run de 12 frames cuesta **341 ms** y cubre **400 ms** de video. El mismo
+run escalado a 540x960 dentro de ffmpeg cuesta **312 ms**. El costo es decodificar
+H.264 a 1080x1920, no el escalado ni la transferencia. Escalar al decodificar compra
+29 ms de 341.
+
+### El crop es el rango `uv` del quad, y no cuesta un pase
+
+**Medido el 2026-08-19 sobre una RTX 3070 Ti**, fuente 1418x754 a un lienzo
+1080x1920:
+
+| | dibujado |
+|---|---|
+| sin crop, `Cover` | **3611x1920** — el 70% del ancho se cae por los costados |
+| crop 50% x 100% | **1080x1920** — exacto, y la columna la eligió una persona |
+
+Un quad siempre muestreó de 0.0 a 1.0 de su textura, así que leer un sub-rectángulo
+es el mismo trabajo con las esquinas más juntas: sin pase nuevo, sin shader nuevo,
+sin segunda textura.
+
+🔴 **`place` mide la región recortada, nunca el archivo.** Una región de 754x754 de
+una fuente 1418x754 es un cuadrado. Un `Cover` que midiera el archivo la escalaría
+como si midiera 1,88 de ancho y **la recortaría una segunda vez**.
+
+### 🔴 `D4` en la práctica: tres veredictos pedidos sobre un binario viejo
+
+**Pasó el 2026-08-18.** El user reportó tres defectos sobre `vedit.exe` y yo iteré
+tres rondas de diagnóstico. **El exe era de la sesión anterior**, sin ninguno de los
+arreglos. Lo detectó él preguntando *"¿estamos iterando sobre target-windows/release?"*.
+
+`D4` ya lo decía —*"son DOS BUILDS, y un verde en una no dice nada de la otra"*— y no
+alcanzó, porque nada obliga a recompilar antes de pedir un veredicto.
+
+**La regla operativa que falta y que este caso paga:** antes de pedir un veredicto
+que se mira en Windows, **recompilar Windows y decir la hora del binario**.
+
+```bash
+/mnt/c/Users/mrtia/.cargo/bin/cargo.exe build --release -p vedit-app \
+  --target-dir target-windows
+ls -l --time-style=long-iso target-windows/release/vedit.exe
+```
+
+⛔ **`cargo build --release` a secas no sirve**: desde WSL deja un binario de Linux,
+y desde Windows sin `--target-dir` pisa `target/`.
+
 ### 🔴 Pedir Vulkan en Windows cuesta 6 segundos AL SALIR, no al entrar
 
 **Medido el 2026-08-18, build release de Windows, tres corridas de cada una:**

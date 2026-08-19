@@ -17,6 +17,7 @@
 |---|---|
 | El trabajo comprometido | `sprints/` · reglas en `sprints/sprints.md` |
 | Los sprints activos | `sprint-001` (2 tareas del user) y `sprint-002` — corren en paralelo a propósito |
+| El sprint planeado | `sprint-003` — `EP-08` Proxies está comprometida; texto y MCP son PRONÓSTICO, no están planeados |
 | La arquitectura | `CLAUDE.md` |
 | Conocimiento durable | `docs/KNOWLEDGE.md` |
 | Historia de sesiones | `docs/session-log.md` |
@@ -98,18 +99,17 @@ comprometido vive en `sprints/`.
 
 ## Fuera de sprint — todavía sin comprometer
 
-- **Sprint 003 (previsto):** texto con `cosmic-text` + `glyphon`, transiciones
-  básicas, y el servidor MCP embebido. **El MCP va último a propósito:** expone una
-  herramienta por variante de `Cmd`, y el sprint 002 agrega una y cambia otras.
-- **Después:** NVENC in-process, seek optimizado.
-- ✅ **Los proxies salieron de acá el 2026-08-18** y son `sprint-003`, `EP-08`. Los
-  pidió el user tras ver el clip de teléfono entrecortarse. Medición que los
-  justifica: un run de 12 frames cuesta 341 ms y cubre 400 ms de video, y escalar
-  al decodificar solo baja a 312 ms.
+- **`sprint-003` ya existe y está `planned`.** Su única épica comprometida es
+  `EP-08` Proxies. Texto con `cosmic-text` + `glyphon` y el servidor MCP siguen
+  siendo PRONÓSTICO: están nombrados en su ficha y no planeados. **El MCP va último
+  a propósito:** expone una herramienta por variante de `Cmd`, y el sprint 002
+  agrega una y cambia otras.
+- **Después:** NVENC in-process, seek optimizado, transiciones.
 - **Sin fecha:** relink de medios movidos, waveform en la timeline, una tecla que
   encaje todo el proyecto en la timeline (`TimelineView::fit` existe y nadie la
   llama después del primer frame). El auto-reframe entre 16:9 y 9:16 dejó de estar
-  acá: es la misma pieza que el pedido A, y necesita el recorte de `EP-05` primero.
+  acá: es la misma pieza que el pedido A. **Su pieza que faltaba ya existe**: el
+  recorte por fuente aterrizó el 2026-08-19 con `TASK-0501` y `TASK-0502`.
 
 ## Cola de QA suelta
 

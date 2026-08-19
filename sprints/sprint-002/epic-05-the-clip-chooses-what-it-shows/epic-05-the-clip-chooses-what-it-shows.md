@@ -80,7 +80,33 @@ Run `node tools/sprint.mjs list --epic EP-05`.
 
 The user speaks. The agent copies the words and never invents them.
 
-*None yet.*
+### 2026-08-19 · `TASK-0502` · the crop draws
+
+> "los crops estan bien"
+
+**Artifacts checked: four composited frames**, `shots/canvas-16x9.png` and
+`shots/canvas-9x16.png` against `shots/crop-16x9.png` and `shots/crop-9x16.png`,
+all four drawn on the user's RTX 3070 Ti with the Windows toolchain.
+
+**What a machine measured before the verdict.** The tall canvas, from the same
+1418x754 source:
+
+| | drawn onto a 1080x1920 canvas |
+|---|---|
+| no crop, `Cover` | **3611x1920** — 70% of the width falls off the edges |
+| crop 50% x 100% | **1080x1920** — exact, and the column was chosen |
+
+Seven GPU tests pass on the real card. Two are new and the four colour fixture is
+what makes them able to fail: a crop of the top left quarter reads back as ONE
+colour at nine points of both canvases, and a square region of a wide source is
+drawn square with bars at the sides. `the_row_padding_does_not_shear_the_tall_canvas`
+still passes, which this task was required not to break.
+
+⛔ **The verdict covers a composited FRAME, not an exported file.** The rule of the
+three artifacts in `sprints/sprints.md` counts them apart, and the tall file is the
+artifact of this epic. `TASK-0503` is the task that produces it.
+
+⛔ **It also does not cover a layout.** One clip with a crop is not two cameras.
 
 ## Out of scope
 
